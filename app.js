@@ -157,7 +157,7 @@
     sc = { code: Sync.newCode(), ver: 0, dirty: true }; keyP = null; saveSc(); ui.syncInfo = null; ui.syncBusy = true; render();
     await syncNow();
     ui.syncBusy = false;
-    if (sc && sc.ver > 0) { ui.syncShow = true; toast('Synchronisation activée. Saisis ton code sur ton autre appareil.'); }
+    if (sc && sc.ver > 0) { ui.syncShow = true; toast(S.profile && S.profile.created === today() && !S.runs.length ? 'Programme créé et synchronisation activée : saisis ton code sur ton autre appareil.' : 'Synchronisation activée. Saisis ton code sur ton autre appareil.'); }
     else { syncOff(); toast('Activation impossible pour l’instant. Vérifie ta connexion et réessaie.'); }
     render();
   }
@@ -807,6 +807,9 @@
         <label class="field"><span class="lbl">Nom</span><input id="raceName" name="raceName" type="text" maxlength="60" placeholder="Ex. Semi de Strasbourg" value="${esc(p.raceName || '')}"></label>
         <label class="field"><span class="lbl">Date</span><input id="raceDate" name="raceDate" type="date" min="${today()}" value="${esc(p.raceDate || '')}"></label>
       </fieldset>
+      ${first && syncable() ? `<fieldset><legend>Tes appareils</legend>
+        <label class="checkline"><input type="checkbox" name="syncOn" value="1"><span><b>Retrouver ce programme sur mes autres appareils</b><small>Active la synchronisation : tu recevras un code à saisir sur ton ordinateur ou ton autre téléphone. Tes données sont chiffrées avant d’être envoyées, personne d’autre ne peut les lire.</small></span></label>
+      </fieldset>` : ''}
       <div class="actions"><button class="btn primary" type="submit">${first ? 'Démarrer mon programme' : 'Enregistrer'}</button>${!first ? '<button class="btn ghost" type="button" data-a="cancelEdit">Annuler</button>' : ''}</div>
     </form>`;
   }
@@ -874,18 +877,19 @@
   const syncJoinForm = () => `<form id="syncjoin" class="syncjoin"><label class="field"><span class="lbl">J’ai déjà un code</span><input name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" maxlength="24"></label>${S.profile ? '<small>Le programme de ton autre appareil remplacera les réglages de celui-ci. Les sorties importées ici sont gardées.</small>' : ''}<div class="actions"><button class="btn ${S.profile ? 'ghost ' : ''}small" type="submit" ${ui.syncBusy ? 'disabled' : ''}>${ui.syncBusy ? 'Connexion…' : 'Relier cet appareil'}</button></div></form>`;
   function syncPanel() {
     if (!syncable()) return '';
-    if (!sc) return `<h2>Synchronisation</h2><div class="panel">
+    if (!sc) return `<h2 id="syncsec">Synchronisation</h2><div class="panel">
       ${ui.syncInfo ? `<p class="hint warn">${esc(ui.syncInfo)}</p>` : ''}
       <p class="hint">Retrouve le même programme sur ton téléphone et ton ordinateur. Tes données sont chiffrées sur l’appareil avec un code secret avant d’être envoyées : personne d’autre ne peut les lire, pas même la personne qui t’a partagé l’appli.</p>
       <div class="actions"><button class="btn" data-a="syncStart" ${ui.syncBusy ? 'disabled' : ''}>Activer la synchronisation</button></div>
       ${syncJoinForm()}</div>`;
     const at = sc.at ? new Date(sc.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : null;
-    return `<h2>Synchronisation</h2><div class="panel">
+    return `<h2 id="syncsec">Synchronisation</h2><div class="panel">
       <p><b>Active sur cet appareil.</b> ${ui.syncErr ? esc(ui.syncErr) : busy ? 'Synchronisation en cours…' : at ? `Dernière synchronisation à ${at}.` : 'Synchronisation en cours…'}</p>
       <p class="hint">Ton code : <b class="synccode">${ui.syncShow ? Sync.fmt(sc.code) : '••••-••••-••••-••••'}</b></p>
       <div class="actions"><button class="btn ghost small" data-a="syncShow">${ui.syncShow ? 'Masquer le code' : 'Afficher le code'}</button>${ui.syncShow && navigator.clipboard ? '<button class="btn ghost small" data-a="syncCopy">Copier</button>' : ''}</div>
       <p class="hint">Sur ton autre appareil : Réglages → Synchronisation → « J’ai déjà un code ». Garde ce code précieusement : il permet aussi de tout récupérer si tu perds ton téléphone.</p>
-      <div class="actions"><button class="btn small" data-a="syncNowBtn">Synchroniser maintenant</button><button class="btn ghost small" data-a="syncStop">Désactiver sur cet appareil</button></div>
+      <p class="hint">Tout se met à jour tout seul : à chaque modification, et dès que tu reviens sur l’appli sur un autre appareil.</p>
+      <div class="actions"><button class="btn ghost small" data-a="syncStop">Désactiver sur cet appareil</button></div>
       ${ui.syncErase ? '<p class="hint">La copie en ligne sera supprimée. Tes autres appareils arrêteront de se synchroniser mais garderont leur programme.</p><div class="actions"><button class="btn danger small" data-a="syncEraseYes">Oui, supprimer</button><button class="btn ghost small" data-a="syncEraseNo">Annuler</button></div>' : '<div class="actions"><button class="btn ghost small danger-text" data-a="syncErase">Supprimer la copie en ligne</button></div>'}
     </div>`;
   }
@@ -1159,7 +1163,6 @@
     syncStart() { syncStart(); },
     syncShow() { ui.syncShow = !ui.syncShow; render(); },
     async syncCopy() { try { await navigator.clipboard.writeText(Sync.fmt(sc.code)); toast('Code copié.'); } catch { toast('Copie impossible : recopie le code à la main.'); } },
-    syncNowBtn() { syncNow().then(() => { if (sc && !ui.syncErr) toast('Synchronisé.'); }); render(); },
     syncStop() { syncOff(); render(); toast('Synchronisation désactivée sur cet appareil. Ton programme y reste.'); },
     syncErase() { ui.syncErase = true; render(); },
     syncEraseNo() { ui.syncErase = false; render(); },
@@ -1240,9 +1243,11 @@
     }
     if (e.target.id !== 'profile') return;
     const first = !S.profile;
+    const wantSync = first && !sc && syncable() && e.target.elements.syncOn && e.target.elements.syncOn.checked;
     const p = readProfile(e.target); if (!p) return;
-    S.profile = p; ui.editing = false; ui.tab = 'today';
+    S.profile = p; ui.editing = false; ui.tab = wantSync ? 'settings' : 'today';
     save(); render(); scrollTo(0, 0);
+    if (wantSync) { syncStart().then(() => { const h = document.getElementById('syncsec'); if (h) h.scrollIntoView({ block: 'start' }); }); return; }
     toast(first ? 'Programme créé. Première séance ci-dessous.' : 'Programme recalculé.');
   });
   ['dragover', 'dragenter'].forEach(t => document.addEventListener(t, e => { const d = e.target.closest && e.target.closest('#drop'); if (d) { e.preventDefault(); d.classList.add('over'); } }));
@@ -1261,6 +1266,10 @@
   addEventListener('scroll', () => showTip(null), { passive: true });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (S.profile) render(); if (sc) syncNow(); } });
   addEventListener('online', () => { if (sc) syncNow(); });
+  /* Synchro continue : au retour sur la fenêtre (ordinateur), et toutes les 20 s tant que l'appli est affichée. */
+  addEventListener('focus', () => { if (sc) syncNow(); });
+  addEventListener('pageshow', () => { if (sc) syncNow(); });
+  setInterval(() => { if (sc && document.visibilityState === 'visible') syncNow(); }, 20000);
 
   render();
   initStore();
