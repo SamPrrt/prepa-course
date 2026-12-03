@@ -1,0 +1,6 @@
+# fichiers générés pour la page claude.ai et l'aperçu local
+dist/
+preview.html
+prepa-5km.html
+seed.json
+node_modules/

@@ -1,0 +1,73 @@
+/* Règles d'entraînement vérifiées sur chaque semaine d'un programme. */
+const E = require('../engine.js');
+const workKm = s => {
+  // kilomètres « durs » d'une séance : étapes actives hors échauffement / retour au calme
+  let m = 0;
+  const walk = (steps, mult) => { for (const x of steps || []) { if (x.rep) walk(x.steps, mult * x.rep); else if (x.k === 'active') m += mult * (x.m ? x.m / 1000 : x.s ? x.s / (x.pace ? (x.pace[0] + x.pace[1]) / 2 : 240) : 0); } };
+  walk(s.wo, 1);
+  return m;
+};
+const minutes = s => s.km * ((s.pace[0] + s.pace[1]) / 2) / 60;
+
+function checkWeek(p, w, prev, out, ctx) {
+  const v = (rule, msg) => out.push({ rule, msg, week: w.monday, seed: ctx.seed });
+  const ss = w.sessions;
+  const end = E.addDays(w.monday, 6);
+  const dates = new Set();
+  const vol = ss.reduce((a, s) => a + s.km, 0);
+  const long = ss.find(s => s.type === 'long');
+  for (const s of ss) {
+    const txt = JSON.stringify(s);
+    if (!(s.km > 0) || !Number.isFinite(s.km)) v('valid', `km ${s.km} ${s.title}`);
+    if (/undefined|NaN|null|Infinity/.test(s.title + (s.steps || []).join(' '))) v('valid', `texte ${s.title} | ${(s.steps || []).join(' ')}`);
+    if (!s.pace || !s.pace.every(Number.isFinite)) v('valid', `allure ${s.title}`);
+    if (!s.wo || !s.wo.length) v('valid', `pas d'étapes montre ${s.title}`);
+    if (/NaN|Infinity/.test(txt)) v('valid', `NaN dans ${s.title}`);
+    if (s.date < w.monday || s.date > end) v('valid', `date hors semaine ${s.date}`);
+    if (dates.has(s.date)) v('valid', `deux séances le ${s.date}`);
+    dates.add(s.date);
+    if (s.type !== 'race' && !p.runDays.includes(E.dow(s.date))) v('days', `séance un jour non choisi ${s.date} ${s.title}`);
+    if (s.type !== 'race' && ((p.off || {})[s.date] || E.inPause(p, s.date))) v('days', `séance un jour indisponible ${s.date}`);
+    if (s.type === 'easy' && s.km < 3) v('size', `chill trop courte ${s.km}`);
+    if (s.type === 'long' && minutes(s) > 185) v('size', `sortie longue de ${Math.round(minutes(s))} min (${s.km} km)`);
+    if (s.hard && s.type !== 'race' && !s.test && s.km > Math.max(long ? long.km : 0, E.distances(p, w.vdot).chill * 1.3, 7) * 1.15) v('qcap', `séance dure ${s.km} km > longue ${long ? long.km : 0} km (${s.title})`);
+    if (s.hard && s.type !== 'race' && minutes(s) > 110) v('size', `séance dure de ${Math.round(minutes(s))} min (${s.title})`);
+  }
+  // deux séances dures (ou course) consécutives alors qu'on pouvait les espacer
+  const hardDays = ss.filter(s => s.hard).map(s => E.dow(s.date)).sort((a, b) => a - b);
+  for (let i = 1; i < hardDays.length; i++) if (hardDays[i] - hardDays[i - 1] === 1 && !ss.some(s => s.type === 'race')) {
+    const runDays = p.runDays.filter(d => !(p.off || {})[E.addDays(w.monday, d)]);
+    v('hardAdj', `séances dures consécutives (${runDays.length} jours dispo : ${runDays.join(',')})`);
+  }
+  // part de l'intensité (travail dur hors échauffement), sur les semaines normales
+  const work = ss.filter(s => s.hard && s.type !== 'race').reduce((a, s) => a + workKm(s), 0);
+  if (vol >= 20 && !ss.some(s => s.test) && ss.filter(s => s.hard).length >= 2 && work / vol > 0.27 && w.phase !== 'race') v('intensity', `${Math.round(work / vol * 100)} % du volume en intensité (${Math.round(work)}/${Math.round(vol)} km)`);
+  if (long && ss.length >= 3 && !p.longKm && long.km / vol > 0.55 && w.phase !== 'race') v('longShare', `sortie longue ${long.km} km = ${Math.round(long.km / vol * 100)} % de la semaine`);
+  // allures
+  const pc = w.paces;
+  if (!(pc.eSlow > pc.eFast && pc.eFast > pc.T && pc.T > pc.I && pc.I > pc.R)) v('paces', `ordre des allures`);
+  if (pc.pG > pc.pR + 0.01) v('paces', `allure objectif plus lente que la forme`);
+  if (pc.pG < pc.pR * 0.95) v('goalPace', `allure objectif ${E.fp(pc.pG)} contre forme ${E.fp(pc.pR)} (${Math.round((pc.pR / pc.pG - 1) * 100)} % plus vite)`);
+  // course
+  if (w.phase === 'race' && p.raceDate) {
+    const race = ss.find(s => s.type === 'race');
+    if (!race) v('race', `pas de course en semaine de course`);
+    else {
+      if (race.date !== p.raceDate) v('race', `course le ${race.date} au lieu du ${p.raceDate}`);
+      const eve = ss.find(s => s.date === E.addDays(p.raceDate, -1));
+      if (eve && eve.hard) v('race', `séance dure la veille`);
+      for (const s of ss) if (s.hard && s.type !== 'race' && E.diffDays(s.date, p.raceDate) < 3 && s.date < p.raceDate) v('race', `séance dure ${E.diffDays(s.date, p.raceDate)} j avant la course`);
+      const after = ss.filter(s => s.date > p.raceDate && s.hard); if (after.length) v('race', 'séance dure après la course');
+    }
+  }
+  if (ss.some(s => s.test) && (w.recovery || w.taper || w.phase === 'race')) v('test', 'test en semaine allégée ou affûtage');
+  if (prev && !prev.recovery && !w.recovery && !prev.pause && !w.pause && !(prev.offDays || []).length && !(w.offDays || []).length && !prev.why && !ctx.created && Math.abs(w.vdot - prev.vdot) < 1.5 && prev.phase !== 'race' && w.phase !== 'race' && !w.taper && !prev.taper) {
+    const pv = prev.sessions.reduce((a, s) => a + s.km, 0);
+    if (pv >= 10 && vol > pv * 1.25 && vol - pv > 4) v('jump', `volume ${Math.round(pv)} → ${Math.round(vol)} km`);
+  }
+  if (w.taper && ctx.peak && !(w.offDays || []).length) {
+    const pv = ctx.peak;
+    if (vol > pv * 1.05 && vol - pv > 1.5 && pv > 0) v('taper', `affûtage plus chargé que la semaine d'avant (${Math.round(pv)} → ${Math.round(vol)})`);
+  }
+}
+module.exports = { checkWeek, workKm, minutes };
