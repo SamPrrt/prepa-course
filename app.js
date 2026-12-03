@@ -435,7 +435,7 @@
         <ul class="list">${rs.map(r => `<li class="srow z-${runKind(r).type}"><button class="shead" data-a="run" data-id="${esc(r.id)}">
           <span class="day">${fdate(r.date, { weekday: 'short' }).replace('.', '')}<b>${E.parse(r.date).getDate()}</b></span><span class="lane"></span>
           <span class="what"><b>${esc(runTitle(r))}</b><small>${km(r.distance / 1000)} km · ${E.fp(pace(r))} /km · ${hms(r.time)}${r.hr ? ` · ${r.hr} bpm` : ''}</small></span>
-          ${r.laps ? '<span class="chip acc">Tours</span>' : ''}<span class="go" aria-hidden="true">›</span></button></li>`).join('')}</ul>`).join('')}
+          <span class="go" aria-hidden="true">›</span></button></li>`).join('')}</ul>`).join('')}
       <p class="hint">Pour voir les graphiques tour par tour, importe aussi le fichier de circuits d'une sortie (page de l'activité sur Garmin Connect → ⚙ → Exporter en CSV).</p>`;
   }
 
