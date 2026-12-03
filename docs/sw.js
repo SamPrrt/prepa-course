@@ -1,6 +1,6 @@
 /* Service worker : l'appli marche hors connexion, et une nouvelle version n'est appliquée
-   qu'après « Mettre à jour ». Version 4a56628e6f3d (générée par build-web.js). */
-const V = 'prepa-4a56628e6f3d', FONTS = 'prepa-fonts';
+   qu'après « Mettre à jour ». Version d8b42f746b53 (générée par build-web.js). */
+const V = 'prepa-d8b42f746b53', FONTS = 'prepa-fonts';
 const CORE = ["./","./manifest.webmanifest","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./apple-touch-icon.png"];
 /* Certains hébergeurs (Cloudflare Pages) redirigent index.html vers « / » : une réponse redirigée ne peut pas
    servir une page, le navigateur afficherait « site inaccessible ». On la recopie toujours en réponse simple. */
@@ -18,6 +18,7 @@ self.addEventListener('fetch', e => {
   if (r.method !== 'GET') return;
   const u = new URL(r.url);
   if (u.origin === location.origin) {
+    if (u.pathname.startsWith('/api/')) return;
     if (r.mode === 'navigate') { e.respondWith(caches.match('./').then(clean).then(x => x || fetch(r))); return; }
     e.respondWith(caches.match(r, { ignoreSearch: true }).then(clean).then(x => x || fetch(r)));
     return;

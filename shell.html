@@ -166,6 +166,10 @@ input[type=text], input[type=date], input[type=number], select { width: 100%; mi
 .filebtn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .filebtn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .restorebox p { margin: 0 0 4px; }
+.syncjoin { margin-top: 12px; }
+.syncjoin input { text-transform: uppercase; letter-spacing: .08em; font-variant-numeric: tabular-nums; }
+.synccode { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .06em; font-size: 1.05em; }
+.hint.warn { color: var(--warn, #b45309); }
 .moved { border: 2px solid var(--accent); }
 .moved p { margin: 0 0 8px; }
 .prefs summary { cursor: pointer; }
@@ -306,4 +310,5 @@ a.btn.primary { color: var(--accent-ink); }
 <div id="toast" role="status" aria-live="polite"></div>
 <script>/*ENGINE*/</script>
 <script>/*CSV*/</script>
+<script>/*SYNC*/</script>
 <script>/*APP*/</script>

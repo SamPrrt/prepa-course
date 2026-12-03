@@ -183,6 +183,10 @@ input[type=text], input[type=date], input[type=number], select { width: 100%; mi
 .filebtn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .filebtn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .restorebox p { margin: 0 0 4px; }
+.syncjoin { margin-top: 12px; }
+.syncjoin input { text-transform: uppercase; letter-spacing: .08em; font-variant-numeric: tabular-nums; }
+.synccode { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .06em; font-size: 1.05em; }
+.hint.warn { color: var(--warn, #b45309); }
 .moved { border: 2px solid var(--accent); }
 .moved p { margin: 0 0 8px; }
 .prefs summary { cursor: pointer; }
@@ -1436,6 +1440,73 @@ const GarminCSV = (() => {
 })();
 if (typeof module !== 'undefined') module.exports = GarminCSV;
 </script>
+<script>/* Synchronisation entre appareils : code secret, chiffrement et fusion.
+   Le code (16 caractères, 80 bits) ne quitte jamais l'appareil : on envoie seulement son empreinte (identifiant)
+   et le programme chiffré avec une clé tirée du code (AES-GCM 256 bits). Le serveur ne peut rien lire. */
+const Sync = (() => {
+  const ALPH = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'; // base 32 de Crockford : sans I, L, O, U
+  const norm = c => String(c || '').toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1').replace(/U/g, 'V');
+  const valid = c => { const n = norm(c); return n.length === 16 && [...n].every(ch => ALPH.includes(ch)); };
+  const newCode = () => [...crypto.getRandomValues(new Uint8Array(16))].map(x => ALPH[x & 31]).join('');
+  const fmt = c => norm(c).match(/.{1,4}/g).join('-');
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+  const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+  async function keys(code) {
+    const c = norm(code);
+    const id = hex(await crypto.subtle.digest('SHA-256', enc.encode('prepa-sync-id:' + c)));
+    const raw = await crypto.subtle.importKey('raw', enc.encode(c), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: enc.encode('prepa-sync-key:v1'), iterations: 150000, hash: 'SHA-256' },
+      raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    return { id, key };
+  }
+  const pipe = async (u8, stream) => new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(stream)).arrayBuffer());
+  async function seal(key, obj) {
+    let u8 = enc.encode(JSON.stringify(obj)), z = 0;
+    if (typeof CompressionStream === 'function') { u8 = await pipe(u8, new CompressionStream('gzip')); z = 1; }
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, u8));
+    return JSON.stringify({ v: 1, z, iv: b64(iv), ct: b64(ct) });
+  }
+  async function open(key, s) {
+    const o = JSON.parse(s);
+    let u8 = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, key, unb64(o.ct)));
+    if (o.z) u8 = await pipe(u8, new DecompressionStream('gzip'));
+    return JSON.parse(dec.decode(u8));
+  }
+
+  /* Les deux appareils ont changé depuis la dernière synchro : l'état `a` (le plus récent) sert de base,
+     avec ses sorties telles quelles ; on y ajoute les sorties importées, tests et ressentis de `b` qu'il n'a pas.
+     Une sortie supprimée sur l'un des appareils (liste `gone` : heure de suppression) ne revient pas,
+     sauf si elle a été réimportée après (heure d'import `imp`). */
+  const sameRun = (x, y) => x.date === y.date && Math.abs(x.distance - y.distance) <= 0.03 * Math.max(x.distance, y.distance);
+  function mergeStates(a, b) {
+    const out = JSON.parse(JSON.stringify(a || {}));
+    b = b || {};
+    const gone = Object.assign({}, b.gone || {}, out.gone || {});
+    const keep = r => !gone[r.id] || (r.imp || 0) > gone[r.id];
+    const runs = (out.runs || []).filter(keep);
+    for (const r of b.runs || []) {
+      if (r.manual || !keep(r)) continue;
+      if (runs.some(x => !x.manual && (x.id === r.id || sameRun(x, r)))) continue;
+      runs.push(r);
+    }
+    for (const r of runs) delete gone[r.id];
+    if (Object.keys(gone).length) out.gone = gone; else delete out.gone;
+    out.runs = runs.sort((x, y) => x.date < y.date ? -1 : x.date > y.date ? 1 : 0);
+    if (out.profile && b.profile) for (const k of ['tests', 'feel']) {
+      const extra = Object.entries(b.profile[k] || {}).filter(([d]) => !(out.profile[k] || {})[d]);
+      if (extra.length) out.profile[k] = Object.assign({}, out.profile[k] || {}, Object.fromEntries(extra));
+    }
+    for (const k of ['lastImport', 'coveredUntil']) if ((b[k] || '') > (out[k] || '')) out[k] = b[k];
+    return out;
+  }
+  return { norm, valid, newCode, fmt, keys, seal, open, mergeStates };
+})();
+if (typeof module !== 'undefined') module.exports = Sync;
+</script>
 <script>/* Prépa course — interface et stockage.
    Application installée (ou navigateur) : les données restent sur l'appareil, avec sauvegarde / restauration par fichier.
    Sur claude.ai : dans l'espace privé de chaque personne de la base de l'artifact. */
@@ -1528,8 +1599,105 @@ if (typeof module !== 'undefined') module.exports = GarminCSV;
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch { /* rien */ }
     if (db && !uid) ui.note = 'Connecte-toi à claude.ai pour retrouver ton programme sur tous tes appareils. En attendant, il reste dans ce navigateur.';
     ui.loading = false; render();
+    if (sc) syncNow();
   }
-  const save = () => store && store.save(S);
+  // ---------- synchronisation entre appareils ----------
+  /* Facultative : un code secret relie les appareils de la même personne. Le programme est chiffré sur l'appareil
+     (sync.js) et rangé sur le serveur de l'appli (/api/sync), qui ne peut pas le lire. Seulement sur l'appli
+     installable (pages.dev), pas sur claude.ai ni sur l'ancienne adresse. */
+  const SK = 'prepa5k.sync', API = '/api/sync';
+  const SYNC_OK = typeof Sync !== 'undefined' && !!(window.crypto && crypto.subtle) && /(^|\.)pages\.dev$|^localhost$|^127\.0\.0\.1$/.test(location.hostname);
+  let sc = null; try { sc = SYNC_OK ? JSON.parse(localStorage.getItem(SK)) : null; } catch { sc = null; }
+  let keyP = null, pushT = null, busy = null;
+  const syncable = () => SYNC_OK && ui.mode === 'local';
+  const saveSc = () => { try { if (sc) localStorage.setItem(SK, JSON.stringify(sc)); else localStorage.removeItem(SK); } catch { /* rien */ } };
+  const K = () => keyP || (keyP = Sync.keys(sc.code));
+  const STOPPED = 'La synchronisation a été arrêtée depuis un autre appareil : ton programme reste sur cet appareil.';
+  const save = () => {
+    if (!store) return;
+    if (ui.mode === 'local') {
+      S.mtime = Date.now();
+      if (sc) { sc.dirty = true; saveSc(); clearTimeout(pushT); pushT = setTimeout(syncNow, 1500); }
+    }
+    return store.save(S);
+  };
+  /* Version reçue de l'autre appareil : reprise telle quelle si rien n'a changé ici, sinon fusion. */
+  function adopt(remote, ver) {
+    const st = Object.assign(blank(), remote);
+    S = Object.assign(blank(), !sc.dirty ? st : (S.mtime || 0) >= (st.mtime || 0) ? Sync.mergeStates(S, st) : Sync.mergeStates(st, S));
+    sc.ver = ver; saveSc(); refreshRuns(); store.save(S);
+  }
+  function syncOff(msg) { sc = null; keyP = null; clearTimeout(pushT); saveSc(); ui.syncInfo = msg || null; ui.syncShow = false; ui.syncErase = false; }
+  async function push() {
+    for (let i = 0; i < 4 && sc; i++) {
+      const { id, key } = await K();
+      sc.dirty = false; saveSc();
+      let res;
+      try { res = await fetch(API, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, base: sc.ver, data: await Sync.seal(key, S) }) }); }
+      catch (e) { sc.dirty = true; saveSc(); throw e; }
+      if (res.ok) { sc.ver = (await res.json()).ver; saveSc(); return; }
+      sc.dirty = true; saveSc();
+      if (res.status === 409) { const r = await res.json(); adopt(await Sync.open(key, r.data), r.ver); continue; }
+      if (res.status === 404 && sc.ver > 0) { syncOff(STOPPED); return; }
+      throw new Error('sync ' + res.status);
+    }
+  }
+  function syncNow() {
+    if (!sc || !syncable()) return Promise.resolve();
+    if (busy) { busy.again = true; return busy; }
+    const run = (async () => {
+      try {
+        const { id, key } = await K();
+        const res = await fetch(API + '?id=' + id, { cache: 'no-store' });
+        if (res.status === 404) { if (sc.ver > 0) { syncOff(STOPPED); return; } }
+        else if (!res.ok) throw new Error('sync ' + res.status);
+        else { const r = await res.json(); if (r.ver !== sc.ver) adopt(await Sync.open(key, r.data), r.ver); }
+        if (sc && sc.dirty) await push();
+        if (sc) { sc.at = Date.now(); saveSc(); }
+        ui.syncErr = null;
+      } catch (e) {
+        ui.syncErr = navigator.onLine === false ? 'Hors connexion : la synchronisation reprendra dès que possible.' : 'Synchronisation impossible pour l’instant, nouvel essai à la prochaine ouverture.';
+      }
+    })();
+    busy = run;
+    return run.finally(() => { const again = run.again; busy = null; if (!ui.loading) render(); if (again) syncNow(); });
+  }
+  async function syncStart() {
+    sc = { code: Sync.newCode(), ver: 0, dirty: true }; keyP = null; saveSc(); ui.syncInfo = null; ui.syncBusy = true; render();
+    await syncNow();
+    ui.syncBusy = false;
+    if (sc && sc.ver > 0) { ui.syncShow = true; toast('Synchronisation activée. Saisis ton code sur ton autre appareil.'); }
+    else { syncOff(); toast('Activation impossible pour l’instant. Vérifie ta connexion et réessaie.'); }
+    render();
+  }
+  async function syncJoin(code) {
+    if (!Sync.valid(code)) { toast('Ce code n’a pas le bon format : 16 lettres et chiffres.'); return; }
+    ui.syncBusy = true; render();
+    try {
+      const k = await Sync.keys(code);
+      const res = await fetch(API + '?id=' + k.id, { cache: 'no-store' });
+      if (res.status === 404) { toast('Code inconnu. Vérifie-le sur ton autre appareil.'); return; }
+      if (!res.ok) throw new Error('sync ' + res.status);
+      const r = await res.json();
+      let remote; try { remote = Object.assign(blank(), await Sync.open(k.key, r.data)); } catch { toast('Code incorrect.'); return; }
+      const had = !!(S.profile || S.runs.length);
+      S = Object.assign(blank(), remote.profile || !S.profile ? Sync.mergeStates(remote, S) : Sync.mergeStates(S, remote));
+      sc = { code: Sync.norm(code), ver: r.ver, dirty: had }; keyP = Promise.resolve(k); ui.syncInfo = null; saveSc();
+      refreshRuns(); store.save(S); ui.tab = S.profile ? 'settings' : 'today';
+      if (had) await syncNow(); else { sc.at = Date.now(); saveSc(); }
+      toast('Appareil relié : ton programme est synchronisé.');
+    } catch { toast('Connexion impossible. Vérifie ta connexion et réessaie.'); }
+    finally { ui.syncBusy = false; render(); }
+  }
+  async function syncErase() {
+    try {
+      const { id } = await K();
+      const r = await fetch(API + '?id=' + id, { method: 'DELETE' });
+      if (!r.ok) throw new Error('sync ' + r.status);
+      syncOff(); toast('Copie en ligne supprimée. Ton programme reste sur cet appareil.');
+    } catch { toast('Suppression impossible pour l’instant.'); }
+    render();
+  }
 
   // ---------- sauvegarde / restauration par fichier ----------
   /* Un fichier JSON avec tout le programme : profil, sorties, tests, ressentis, validations.
@@ -2203,12 +2371,32 @@ if (typeof module !== 'undefined') module.exports = GarminCSV;
         ${p.goalTime ? `<tr><td>Objectif</td><td>${E.fmtTime(p.goalTime)}</td></tr>` : ''}
         <tr><td>Début</td><td>${fdate(p.start, { day: 'numeric', month: 'long' })}</td></tr>
       </table><div class="actions"><button class="btn" data-a="edit">Modifier</button></div></div>
+      ${syncPanel()}
       <h2>Données</h2>
-      <div class="panel"><p class="hint">${ui.mode === 'cloud' ? 'Ton programme est enregistré dans ton espace personnel sur claude.ai : tu le retrouves sur ton téléphone comme sur ton ordinateur. Chaque personne qui ouvre cette page a son propre programme, et personne d\'autre ne peut lire le tien, pas même la personne qui a partagé le lien.' : 'Ton programme est enregistré <b>uniquement sur cet appareil</b> : personne d’autre n’y a accès. Fais une sauvegarde de temps en temps, et avant de changer de téléphone.'}</p>
+      <div class="panel"><p class="hint">${sc ? 'Ton programme est enregistré sur cet appareil et synchronisé, chiffré, avec tes autres appareils. Une sauvegarde de temps en temps reste une bonne idée.' : ui.mode === 'cloud' ? 'Ton programme est enregistré dans ton espace personnel sur claude.ai : tu le retrouves sur ton téléphone comme sur ton ordinateur. Chaque personne qui ouvre cette page a son propre programme, et personne d\'autre ne peut lire le tien, pas même la personne qui a partagé le lien.' : 'Ton programme est enregistré <b>uniquement sur cet appareil</b> : personne d’autre n’y a accès. Fais une sauvegarde de temps en temps, et avant de changer de téléphone.'}</p>
         <div class="actions"><button class="btn" data-a="exportData">Sauvegarder mes données</button>${restoreBtn()}</div>
         ${restorePanel()}
         <div class="actions">${ui.confirmReset ? '<button class="btn danger" data-a="resetYes">Oui, tout effacer</button><button class="btn ghost" data-a="resetNo">Annuler</button>' : '<button class="btn ghost danger-text" data-a="reset" data-confirm="Confirmer : tout effacer ?">Tout effacer</button>'}</div>
-        ${ui.confirmReset ? '<p class="hint">Programme, sorties importées et validations seront supprimés. Impossible de revenir en arrière.</p>' : ''}</div>`;
+        ${ui.confirmReset ? `<p class="hint">Programme, sorties importées et validations seront supprimés${sc ? ', sur tous tes appareils synchronisés' : ''}. Impossible de revenir en arrière.</p>` : ''}</div>`;
+  }
+
+  const syncJoinForm = () => `<form id="syncjoin" class="syncjoin"><label class="field"><span class="lbl">J’ai déjà un code</span><input name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" maxlength="24"></label>${S.profile ? '<small>Le programme de ton autre appareil remplacera les réglages de celui-ci. Les sorties importées ici sont gardées.</small>' : ''}<div class="actions"><button class="btn ${S.profile ? 'ghost ' : ''}small" type="submit" ${ui.syncBusy ? 'disabled' : ''}>${ui.syncBusy ? 'Connexion…' : 'Relier cet appareil'}</button></div></form>`;
+  function syncPanel() {
+    if (!syncable()) return '';
+    if (!sc) return `<h2>Synchronisation</h2><div class="panel">
+      ${ui.syncInfo ? `<p class="hint warn">${esc(ui.syncInfo)}</p>` : ''}
+      <p class="hint">Retrouve le même programme sur ton téléphone et ton ordinateur. Tes données sont chiffrées sur l’appareil avec un code secret avant d’être envoyées : personne d’autre ne peut les lire, pas même la personne qui t’a partagé l’appli.</p>
+      <div class="actions"><button class="btn" data-a="syncStart" ${ui.syncBusy ? 'disabled' : ''}>Activer la synchronisation</button></div>
+      ${syncJoinForm()}</div>`;
+    const at = sc.at ? new Date(sc.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : null;
+    return `<h2>Synchronisation</h2><div class="panel">
+      <p><b>Active sur cet appareil.</b> ${ui.syncErr ? esc(ui.syncErr) : busy ? 'Synchronisation en cours…' : at ? `Dernière synchronisation à ${at}.` : 'Synchronisation en cours…'}</p>
+      <p class="hint">Ton code : <b class="synccode">${ui.syncShow ? Sync.fmt(sc.code) : '••••-••••-••••-••••'}</b></p>
+      <div class="actions"><button class="btn ghost small" data-a="syncShow">${ui.syncShow ? 'Masquer le code' : 'Afficher le code'}</button>${ui.syncShow && navigator.clipboard ? '<button class="btn ghost small" data-a="syncCopy">Copier</button>' : ''}</div>
+      <p class="hint">Sur ton autre appareil : Réglages → Synchronisation → « J’ai déjà un code ». Garde ce code précieusement : il permet aussi de tout récupérer si tu perds ton téléphone.</p>
+      <div class="actions"><button class="btn small" data-a="syncNowBtn">Synchroniser maintenant</button><button class="btn ghost small" data-a="syncStop">Désactiver sur cet appareil</button></div>
+      ${ui.syncErase ? '<p class="hint">La copie en ligne sera supprimée. Tes autres appareils arrêteront de se synchroniser mais garderont leur programme.</p><div class="actions"><button class="btn danger small" data-a="syncEraseYes">Oui, supprimer</button><button class="btn ghost small" data-a="syncEraseNo">Annuler</button></div>' : '<div class="actions"><button class="btn ghost small danger-text" data-a="syncErase">Supprimer la copie en ligne</button></div>'}
+    </div>`;
   }
 
   /* Liens vers Garmin Connect (site web) : liste des courses à pied, où se trouvent les exports CSV. */
@@ -2248,7 +2436,7 @@ if (typeof module !== 'undefined') module.exports = GarminCSV;
     let runs = S.runs.filter(r => !(r.manual && days.has(r.date)));
     for (const n of incoming) {
       const old = runs.find(r => !r.manual && (r.id === n.id || sameRun(r, n)));
-      if (!old) { runs.push(n); fresh++; continue; }
+      if (!old) { runs.push({ ...n, imp: Date.now() }); fresh++; if (S.gone) delete S.gone[n.id]; continue; }
       if ((n.laps && !old.laps) || (n.reps && !old.reps)) runs = runs.filter(r => r !== old).concat({ ...old, ...n, id: old.id, name: old.name && old.name !== 'Course' ? old.name : n.name });
     }
     S.runs = runs.sort((a, b) => a.date < b.date ? -1 : 1);
@@ -2382,7 +2570,7 @@ if (typeof module !== 'undefined') module.exports = GarminCSV;
         ${movedBanner()}
         <section class="intro"><h1>Ton programme de course commence aujourd'hui</h1>
           <p>Choisis ta distance (5 km, 10 km, semi ou marathon), ton objectif et tes disponibilités. Le programme démarre tout de suite et s'ajuste chaque fois que tu importes tes séances Garmin. La date de course s'ajoute quand tu l'as choisie.</p></section>
-        <div class="panel restorebox"><p><b>Tu as déjà un programme ?</b> Reprends-le avec ton fichier de sauvegarde.</p><div class="actions">${restoreBtn('Restaurer une sauvegarde', 'btn ghost small')}</div></div>
+        <div class="panel restorebox"><p><b>Tu as déjà un programme ?</b> Reprends-le avec ton fichier de sauvegarde${syncable() ? ', ou relie cet appareil avec ton code de synchronisation' : ''}.</p><div class="actions">${restoreBtn('Restaurer une sauvegarde', 'btn ghost small')}</div>${syncable() ? syncJoinForm() : ''}</div>
         ${profileForm(true)}
         <h2>Tes séances Garmin (conseillé)</h2>
         <div class="panel">${importHelp()}<p class="hint">Importer d'abord 2 ou 3 mois de sorties permet de partir de ton vrai niveau.</p></div>
@@ -2416,7 +2604,7 @@ if (typeof module !== 'undefined') module.exports = GarminCSV;
     runFixNo() { ui.fixRun = null; render(); },
     runFixReset(id) { const r = S.runs.find(x => x.id === id); if (r) { delete r.kind; delete r.desc; refreshRuns(); } save(); render(); },
     runDateNo() { ui.editDate = null; render(); },
-    async delRunYes(id) { S.runs = S.runs.filter(r => r.id !== id); ui.run = null; ui.confirmDel = false; await save(); render(); toast('Sortie supprimée.'); },
+    async delRunYes(id) { const del = S.runs.find(r => r.id === id); if (del && !del.manual) S.gone = Object.assign(S.gone || {}, { [id]: Date.now() }); S.runs = S.runs.filter(r => r.id !== id); ui.run = null; ui.confirmDel = false; await save(); render(); toast('Sortie supprimée.'); },
     toggle(id) { ui.open[id] = !ui.open[id]; render(); },
     swapOpen(id) { ui.swapFor = id; render(); },
     swapCancel() { ui.swapFor = null; render(); },
@@ -2477,6 +2665,14 @@ if (typeof module !== 'undefined') module.exports = GarminCSV;
     cancelEdit() { ui.editing = false; render(); },
     dropPending() { ui.pending = []; ui.importInfo = null; render(); },
     reset() { ui.confirmReset = true; render(); },
+    syncStart() { syncStart(); },
+    syncShow() { ui.syncShow = !ui.syncShow; render(); },
+    async syncCopy() { try { await navigator.clipboard.writeText(Sync.fmt(sc.code)); toast('Code copié.'); } catch { toast('Copie impossible : recopie le code à la main.'); } },
+    syncNowBtn() { syncNow().then(() => { if (sc && !ui.syncErr) toast('Synchronisé.'); }); render(); },
+    syncStop() { syncOff(); render(); toast('Synchronisation désactivée sur cet appareil. Ton programme y reste.'); },
+    syncErase() { ui.syncErase = true; render(); },
+    syncEraseNo() { ui.syncErase = false; render(); },
+    syncEraseYes() { ui.syncErase = false; syncErase(); },
     resetNo() { ui.confirmReset = false; render(); },
     exportData() { exportData(); },
     restoreYes() { applyRestore(); },
@@ -2504,6 +2700,7 @@ if (typeof module !== 'undefined') module.exports = GarminCSV;
   document.addEventListener('submit', e => {
     e.preventDefault();
     if (e.target.id === 'lapdates') { confirmPending(e.target); return; }
+    if (e.target.id === 'syncjoin') { syncJoin(new FormData(e.target).get('code')); return; }
     if (e.target.id === 'runfix') {
       const fd = new FormData(e.target), r = S.runs.find(x => x.id === e.target.dataset.id);
       if (!r || !KINDS[fd.get('kind')]) return;
@@ -2571,7 +2768,8 @@ if (typeof module !== 'undefined') module.exports = GarminCSV;
   document.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse') return; const el = e.target.closest && e.target.closest('[data-tip]'); showTip(el, e.clientX, e.clientY); });
   document.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') return; const el = e.target.closest && e.target.closest('[data-tip]'); showTip(el, e.clientX, e.clientY); });
   addEventListener('scroll', () => showTip(null), { passive: true });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.profile) render(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (S.profile) render(); if (sc) syncNow(); } });
+  addEventListener('online', () => { if (sc) syncNow(); });
 
   render();
   initStore();

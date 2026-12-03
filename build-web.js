@@ -91,7 +91,7 @@ fs.writeFileSync(path.join(out, 'manifest.webmanifest'), JSON.stringify({
 }, null, 2));
 if (!fs.existsSync(path.join(out, 'icon-512.png'))) require('child_process').execFileSync(process.execPath, [path.join(dir, 'tools', 'icons.js'), out]);
 // SW_REV : à changer quand le code du service worker change, pour forcer une nouvelle version.
-const SW_REV = 'sw2';
+const SW_REV = 'sw3';
 const version = crypto.createHash('sha256').update(SW_REV + html + fs.readFileSync(path.join(out, 'manifest.webmanifest'))).digest('hex').slice(0, 12);
 fs.writeFileSync(path.join(out, 'sw.js'), `/* Service worker : l'appli marche hors connexion, et une nouvelle version n'est appliquée
    qu'après « Mettre à jour ». Version ${version} (générée par build-web.js). */
@@ -113,6 +113,7 @@ self.addEventListener('fetch', e => {
   if (r.method !== 'GET') return;
   const u = new URL(r.url);
   if (u.origin === location.origin) {
+    if (u.pathname.startsWith('/api/')) return;
     if (r.mode === 'navigate') { e.respondWith(caches.match('./').then(clean).then(x => x || fetch(r))); return; }
     e.respondWith(caches.match(r, { ignoreSearch: true }).then(clean).then(x => x || fetch(r)));
     return;
