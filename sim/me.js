@@ -1,6 +1,7 @@
+/* Exemple : 7 jours dispo, 4 séances, fractionné au club le lundi. Usage : node sim/me.js [date de course] */
 const E = require('../engine.js');
-const p = { distance: 5, runDays: [0,1,2,3,4,5,6], sessions: 4, longDay: 6, prefDays: { 0: 'frac' }, baseKm: 30, chillKm: 7, longKm: 15,
-  start: '2026-12-07', created: '2026-12-07', refDist: 5, refTime: 1030, refDate: '2026-11-20', goalTime: 975, raceDate: process.argv[2] || '2027-04-11', exclude: [], off: {}, pauses: [], feel: {}, marks: {}, moves: {} };
+const p = { distance: 5, runDays: [0,1,2,3,4,5,6], sessions: 4, longDay: 6, prefDays: { 0: 'frac' }, baseKm: 30, chillKm: 7, longKm: 14,
+  start: '2026-12-07', created: '2026-12-07', refDist: 5, refTime: 1200, refDate: '2026-11-20', goalTime: 1140, raceDate: process.argv[2] || '2027-04-11', exclude: [], off: {}, pauses: [], feel: {}, marks: {}, moves: {} };
 const runs = [];
 for (let m = p.start; m <= E.mondayOf(p.raceDate); m = E.addDays(m, 7)) {
   const w = E.planWeek(p, runs, m);
