@@ -2350,7 +2350,29 @@ if (typeof module !== 'undefined') module.exports = GarminCSV;
     ['progress', 'Progrès', '<path d="M5 20V11M12 20V5M19 20v-6"/>']];
   const GEAR = '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>';
 
+  /* Le formulaire de profil est redessiné à chaque rendu (import Garmin, estimation…) : on garde ce qui a été saisi. */
+  function snapForm() {
+    const f = $('#profile'); if (!f) return null;
+    return { open: [...f.querySelectorAll('details')].map(d => d.open),
+      els: [...f.elements].filter(el => el.name && el.type !== 'file').map(el => [el.name, el.type, el.value, el.checked]) };
+  }
+  function restoreForm(k) {
+    const f = $('#profile'); if (!f || !k) return;
+    f.querySelectorAll('details').forEach((d, i) => { if (k.open[i] !== undefined) d.open = k.open[i]; });
+    const box = new Set(k.els.filter(e => e[1] === 'checkbox' || e[1] === 'radio').map(e => e[0]));
+    [...f.elements].forEach(el => {
+      if (!el.name || el.type === 'file') return;
+      if (el.type === 'checkbox' || el.type === 'radio') { if (box.has(el.name)) { const m = k.els.find(e => e[0] === el.name && e[2] === el.value); el.checked = !!(m && m[3]); } return; }
+      const m = k.els.find(e => e[0] === el.name && e[1] !== 'checkbox' && e[1] !== 'radio'); if (m) el.value = m[2];
+    });
+  }
+
   function render() {
+    const kept = snapForm();
+    renderView();
+    restoreForm(kept);
+  }
+  function renderView() {
     const app = $('#app');
     if (ui.loading) { app.innerHTML = `<div class="wrap"><div class="topbar">${brand()}</div><p class="hint loading">Chargement de ton programme…</p></div>`; return; }
     if (!S.profile) {
