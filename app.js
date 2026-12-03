@@ -886,6 +886,11 @@
   }
 
   // ---------- rendu ----------
+  /* Page claude.ai : l'appli a déménagé. On propose de sauvegarder le programme pour le restaurer dans l'appli. */
+  const APP_URL = 'https://samprrt.github.io/prepa-course/';
+  const movedBanner = () => ui.mode !== 'cloud' ? '' : `<div class="panel moved"><p><b>Prépa course est maintenant une appli à installer sur ton téléphone.</b> ${S.profile ? 'Sauvegarde ton programme ici, puis ouvre l’appli et choisis « Restaurer une sauvegarde » : tu retrouves tout (réglages, sorties, tests, ressentis).' : 'Crée ton programme directement dans l’appli.'}</p>
+      <div class="actions">${S.profile ? '<button class="btn primary small" data-a="exportData">Sauvegarder mes données</button>' : ''}<a class="btn ${S.profile ? 'ghost' : 'primary'} small" href="${APP_URL}" target="_blank" rel="noopener">Ouvrir l’appli ↗</a></div></div>`;
+
   const TABS = [['today', 'Aujourd\'hui', '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>'],
     ['plan', 'Programme', '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>'],
     ['runs', 'Sorties', '<path d="M3 17l5-6 4 4 4-7 5 9"/>'],
@@ -899,6 +904,7 @@
       app.innerHTML = `<div class="wrap">
         <div class="topbar">${brand()}</div>
         ${ui.note ? `<div class="banner bad"><span>${esc(ui.note)}</span></div>` : ''}
+        ${movedBanner()}
         <section class="intro"><h1>Ton programme de course commence aujourd'hui</h1>
           <p>Choisis ta distance (5 km, 10 km, semi ou marathon), ton objectif et tes disponibilités. Le programme démarre tout de suite et s'ajuste chaque fois que tu importes tes séances Garmin. La date de course s'ajoute quand tu l'as choisie.</p></section>
         <div class="panel restorebox"><p><b>Tu as déjà un programme ?</b> Reprends-le avec ton fichier de sauvegarde.</p><div class="actions">${restoreBtn('Restaurer une sauvegarde', 'btn ghost small')}</div></div>
@@ -912,6 +918,7 @@
     app.innerHTML = `<div class="wrap">
       <div class="topbar">${brand()}<div class="tright"><button class="btn small" data-a="import">Importer</button><button class="iconbtn${ui.tab === 'settings' ? ' on' : ''}" data-a="tab" data-id="settings" aria-label="Réglages"><svg viewBox="0 0 24 24" aria-hidden="true">${GEAR}</svg></button></div></div>
       ${ui.note ? `<div class="banner bad"><span>${esc(ui.note)}</span></div>` : ''}
+      ${movedBanner()}
       ${view()}
     </div>
     <div class="tipfloat" hidden></div>
