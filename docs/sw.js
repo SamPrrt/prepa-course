@@ -1,8 +1,16 @@
 /* Service worker : l'appli marche hors connexion, et une nouvelle version n'est appliquée
-   qu'après « Mettre à jour ». Version 547798c048ec (générée par build-web.js). */
-const V = 'prepa-547798c048ec', FONTS = 'prepa-fonts';
-const CORE = ["./","./index.html","./manifest.webmanifest","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./apple-touch-icon.png"];
-self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(CORE.map(u => new Request(u, { cache: 'reload' }))))));
+   qu'après « Mettre à jour ». Version 14138060fa70 (générée par build-web.js). */
+const V = 'prepa-14138060fa70', FONTS = 'prepa-fonts';
+const CORE = ["./","./manifest.webmanifest","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./apple-touch-icon.png"];
+/* Certains hébergeurs (Cloudflare Pages) redirigent index.html vers « / » : une réponse redirigée ne peut pas
+   servir une page, le navigateur afficherait « site inaccessible ». On la recopie toujours en réponse simple. */
+const clean = x => !x || !x.redirected ? x : x.blob().then(b => new Response(b, { status: x.status, statusText: x.statusText, headers: x.headers }));
+/* Une ancienne version avait gardé une page redirigée et ne s'affichait plus : dans ce cas seulement,
+   la nouvelle version s'installe sans attendre « Mettre à jour » (sinon la page ne pourrait jamais le proposer). */
+const broken = () => caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== FONTS)
+  .map(k => caches.open(k).then(c => c.match('./index.html')).then(x => !!(x && x.redirected))))).then(a => a.some(Boolean));
+self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(CORE.map(u => new Request(u, { cache: 'reload' }))))
+  .then(broken).then(b => { if (b) return self.skipWaiting(); })));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== FONTS).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('message', e => { if (e.data === 'skip') self.skipWaiting(); });
 self.addEventListener('fetch', e => {
@@ -10,8 +18,8 @@ self.addEventListener('fetch', e => {
   if (r.method !== 'GET') return;
   const u = new URL(r.url);
   if (u.origin === location.origin) {
-    if (r.mode === 'navigate') { e.respondWith(caches.match('./index.html').then(x => x || fetch(r))); return; }
-    e.respondWith(caches.match(r, { ignoreSearch: true }).then(x => x || fetch(r)));
+    if (r.mode === 'navigate') { e.respondWith(caches.match('./').then(clean).then(x => x || fetch(r))); return; }
+    e.respondWith(caches.match(r, { ignoreSearch: true }).then(clean).then(x => x || fetch(r)));
     return;
   }
   if (u.hostname === 'fonts.googleapis.com' || u.hostname === 'fonts.gstatic.com') {

@@ -90,12 +90,22 @@ fs.writeFileSync(path.join(out, 'manifest.webmanifest'), JSON.stringify({
   ],
 }, null, 2));
 if (!fs.existsSync(path.join(out, 'icon-512.png'))) require('child_process').execFileSync(process.execPath, [path.join(dir, 'tools', 'icons.js'), out]);
-const version = crypto.createHash('sha256').update(html + fs.readFileSync(path.join(out, 'manifest.webmanifest'))).digest('hex').slice(0, 12);
+// SW_REV : à changer quand le code du service worker change, pour forcer une nouvelle version.
+const SW_REV = 'sw2';
+const version = crypto.createHash('sha256').update(SW_REV + html + fs.readFileSync(path.join(out, 'manifest.webmanifest'))).digest('hex').slice(0, 12);
 fs.writeFileSync(path.join(out, 'sw.js'), `/* Service worker : l'appli marche hors connexion, et une nouvelle version n'est appliquée
    qu'après « Mettre à jour ». Version ${version} (générée par build-web.js). */
 const V = 'prepa-${version}', FONTS = 'prepa-fonts';
-const CORE = ${JSON.stringify(files)};
-self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(CORE.map(u => new Request(u, { cache: 'reload' }))))));
+const CORE = ${JSON.stringify(files.filter(f => f !== './index.html'))};
+/* Certains hébergeurs (Cloudflare Pages) redirigent index.html vers « / » : une réponse redirigée ne peut pas
+   servir une page, le navigateur afficherait « site inaccessible ». On la recopie toujours en réponse simple. */
+const clean = x => !x || !x.redirected ? x : x.blob().then(b => new Response(b, { status: x.status, statusText: x.statusText, headers: x.headers }));
+/* Une ancienne version avait gardé une page redirigée et ne s'affichait plus : dans ce cas seulement,
+   la nouvelle version s'installe sans attendre « Mettre à jour » (sinon la page ne pourrait jamais le proposer). */
+const broken = () => caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== FONTS)
+  .map(k => caches.open(k).then(c => c.match('./index.html')).then(x => !!(x && x.redirected))))).then(a => a.some(Boolean));
+self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(CORE.map(u => new Request(u, { cache: 'reload' }))))
+  .then(broken).then(b => { if (b) return self.skipWaiting(); })));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== FONTS).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('message', e => { if (e.data === 'skip') self.skipWaiting(); });
 self.addEventListener('fetch', e => {
@@ -103,8 +113,8 @@ self.addEventListener('fetch', e => {
   if (r.method !== 'GET') return;
   const u = new URL(r.url);
   if (u.origin === location.origin) {
-    if (r.mode === 'navigate') { e.respondWith(caches.match('./index.html').then(x => x || fetch(r))); return; }
-    e.respondWith(caches.match(r, { ignoreSearch: true }).then(x => x || fetch(r)));
+    if (r.mode === 'navigate') { e.respondWith(caches.match('./').then(clean).then(x => x || fetch(r))); return; }
+    e.respondWith(caches.match(r, { ignoreSearch: true }).then(clean).then(x => x || fetch(r)));
     return;
   }
   if (u.hostname === 'fonts.googleapis.com' || u.hostname === 'fonts.gstatic.com') {
