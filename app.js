@@ -899,8 +899,11 @@
 
   // ---------- rendu ----------
   /* Page claude.ai : l'appli a déménagé. On propose de sauvegarder le programme pour le restaurer dans l'appli. */
-  const APP_URL = 'https://samprrt.github.io/prepa-course/';
-  const movedBanner = () => ui.mode !== 'cloud' ? '' : `<div class="panel moved"><p><b>Prépa course est maintenant une appli à installer sur ton téléphone.</b> ${S.profile ? 'Sauvegarde ton programme ici, puis ouvre l’appli et choisis « Restaurer une sauvegarde » : tu retrouves tout (réglages, sorties, tests, ressentis).' : 'Crée ton programme directement dans l’appli.'}</p>
+  const APP_URL = 'https://prepa-course.pages.dev/';
+  /* Ancienne adresse (github.io) : même appli, mais on invite à passer sur la nouvelle adresse. */
+  const OLD_HOST = /github.io$/.test(location.hostname);
+  const movedBanner = () => OLD_HOST ? `<div class="panel moved"><p><b>L’appli a changé d’adresse : <a href="${APP_URL}">prepa-course.pages.dev</a></b>. ${S.profile ? 'Sauvegarde ton programme ici, puis ouvre la nouvelle adresse, installe-la sur ton écran d’accueil et choisis « Restaurer une sauvegarde » : tu retrouves tout. Tu pourras ensuite supprimer l’ancienne icône.' : 'Ouvre la nouvelle adresse et installe-la sur ton écran d’accueil.'}</p>
+      <div class="actions">${S.profile ? '<button class="btn primary small" data-a="exportData">Sauvegarder mes données</button>' : ''}<a class="btn ${S.profile ? 'ghost' : 'primary'} small" href="${APP_URL}" target="_blank" rel="noopener">Ouvrir la nouvelle adresse ↗</a></div></div>` : ui.mode !== 'cloud' ? '' : `<div class="panel moved"><p><b>Prépa course est maintenant une appli à installer sur ton téléphone.</b> ${S.profile ? 'Sauvegarde ton programme ici, puis ouvre l’appli et choisis « Restaurer une sauvegarde » : tu retrouves tout (réglages, sorties, tests, ressentis).' : 'Crée ton programme directement dans l’appli.'}</p>
       <div class="actions">${S.profile ? '<button class="btn primary small" data-a="exportData">Sauvegarder mes données</button>' : ''}<a class="btn ${S.profile ? 'ghost' : 'primary'} small" href="${APP_URL}" target="_blank" rel="noopener">Ouvrir l’appli ↗</a></div></div>`;
 
   const TABS = [['today', 'Aujourd\'hui', '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>'],

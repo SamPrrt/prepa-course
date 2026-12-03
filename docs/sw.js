@@ -1,6 +1,6 @@
 /* Service worker : l'appli marche hors connexion, et une nouvelle version n'est appliquée
-   qu'après « Mettre à jour ». Version 60f008fe91c5 (générée par build-web.js). */
-const V = 'prepa-60f008fe91c5', FONTS = 'prepa-fonts';
+   qu'après « Mettre à jour ». Version 547798c048ec (générée par build-web.js). */
+const V = 'prepa-547798c048ec', FONTS = 'prepa-fonts';
 const CORE = ["./","./index.html","./manifest.webmanifest","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./apple-touch-icon.png"];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(CORE.map(u => new Request(u, { cache: 'reload' }))))));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== FONTS).map(k => caches.delete(k)))).then(() => self.clients.claim())));
