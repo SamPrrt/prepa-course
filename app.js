@@ -373,22 +373,23 @@
   /* Distances des sorties chill et longue, modifiables à tout moment. */
   function distPanel() {
     const p = S.profile, d = E.distances(p, current().week.vdot), noLong = (p.exclude || []).includes('long');
-    if (ui.distForm) return `<form id="distform" class="panel"><p class="lbl">Tes distances</p>${distFields(d, noLong)}
-      <p class="hint">Les semaines allégées, l'affûtage, la fatigue ou une reprise les raccourcissent automatiquement.</p>
-      <div class="actions"><button class="btn primary small" type="submit">Enregistrer</button><button class="btn ghost small" type="button" data-a="distNo">Annuler</button></div></form>`;
-    return `<div class="panel dist"><div class="vrow"><span>Sortie chill<b>${km(d.chill)} km</b><small>${d.set ? 'tes réglages' : 'proposé'}</small></span>${noLong ? '' : `<span>Sortie longue<b>${km(d.long)} km</b><small>${d.set ? 'tes réglages' : 'proposé'}</small></span>`}</div>
-      ${d.set ? '' : '<p class="adj">Distances proposées d\'après ton niveau. Indique celles qui te conviennent.</p>'}
+    if (ui.distForm) return `<form id="distform" class="panel"><p class="lbl">Tes distances repères</p>${distFields(d, noLong)}
+      <p class="hint">Ce sont des ordres d'idée, pas des distances fixes : le programme part un peu en dessous, les fait progresser quand tes semaines sont suivies, et les adapte à la semaine (allégée, affûtage), à ta forme et à ton ressenti.</p>`
+      + `<div class="actions"><button class="btn primary small" type="submit">Enregistrer</button><button class="btn ghost small" type="button" data-a="distNo">Annuler</button></div></form>`;
+    const wk = current().week.sessions, rng = t => { const k = wk.filter(x => x.type === t).map(x => x.km); return !k.length ? '' : Math.min(...k) === Math.max(...k) ? `${km(k[0])} km` : `${km(Math.min(...k))} à ${km(Math.max(...k))} km`; };
+    return `<div class="panel dist"><div class="vrow"><span>Sortie chill<b>≈ ${km(d.chill)} km</b><small>${d.set ? 'ton repère' : 'repère proposé'}${rng('easy') ? ` · cette semaine ${rng('easy')}` : ''}</small></span>${noLong ? '' : `<span>Sortie longue<b>≈ ${km(d.long)} km</b><small>${d.set ? 'ton repère' : 'repère proposé'}${rng('long') ? ` · cette semaine ${rng('long')}` : ''}</small></span>`}</div>
+      ${d.set ? '<p class="hint">Des repères : les distances de chaque semaine varient autour, selon la progression, la semaine et ta forme.</p>' : '<p class="adj">Repères proposés d\'après ton niveau. Indique tes ordres d\'idée habituels.</p>'}
       <div class="actions"><button class="btn ${d.set ? 'ghost' : 'primary'} small" data-a="distForm">${d.set ? 'Modifier mes distances' : 'Choisir mes distances'}</button></div></div>`;
   }
   function distFields(d, noLong) {
-    return `<label class="field"><span class="lbl">Sortie chill (km)</span><input name="chillKm" type="number" min="3" max="25" step="0.5" inputmode="decimal" value="${d.chill}" required><small>Sortie tranquille, à allure de discussion, les jours sans séance dure.</small></label>
-      ${noLong ? '' : `<label class="field"><span class="lbl">Sortie longue (km)</span><input name="longKm" type="number" min="5" max="45" step="0.5" inputmode="decimal" value="${d.long}" required><small>Une fois par semaine, au jour choisi.</small></label>`}`;
+    return `<label class="field"><span class="lbl">Sortie chill, ordre d'idée (km)</span><input name="chillKm" type="number" min="3" max="25" step="0.5" inputmode="decimal" value="${d.chill}" required><small>Sortie tranquille, à allure de discussion. Le programme alterne des sorties un peu plus courtes et un peu plus longues autour de ce repère.</small></label>
+      ${noLong ? '' : `<label class="field"><span class="lbl">Sortie longue, ordre d'idée (km)</span><input name="longKm" type="number" min="5" max="45" step="0.5" inputmode="decimal" value="${d.long}" required><small>Ta sortie longue habituelle aujourd'hui. Elle grandit au fil de la préparation.</small></label>`}`;
   }
   /* Propositions du programme : allonger ou raccourcir une distance. */
   function suggCards() {
     const list = E.suggestions(S.profile, S.runs, today());
     if (!list.length) return '';
-    return list.map(x => `<div class="banner sugg"><span><b>${x.to > x.from ? 'Allonger' : 'Raccourcir'} ta ${x.kind === 'long' ? 'sortie longue' : 'sortie chill'} : ${km(x.from)} → ${km(x.to)} km</b><small>${fr(x.why.replace(/^./, c => c.toUpperCase()))}.</small></span>
+    return list.map(x => `<div class="banner sugg"><span><b>${x.to > x.from ? 'Allonger' : 'Raccourcir'} ton repère de ${x.kind === 'long' ? 'sortie longue' : 'sortie chill'} : ${km(x.from)} → ${km(x.to)} km</b><small>${fr(x.why.replace(/^./, c => c.toUpperCase()))}.</small></span>
       <span class="row"><button class="btn primary small" data-a="suggYes" data-id="${x.kind}:${x.to}" data-confirm="Confirmer : ${km(x.to)} km">Passer à ${km(x.to)} km</button><button class="btn ghost small" data-a="suggNo" data-id="${x.kind}">Garder ${km(x.from)} km</button></span></div>`).join('');
   }
   /* Volume : semaine type avec tes distances, comparée au volume conseillé pour l'objectif. */
@@ -398,7 +399,7 @@
     return `<div class="panel vol">
       <div class="vrow"><span>Semaine type<b>${vi.typical} km</b><small>avec tes distances</small></span><span>Cette semaine<b>${km(planned)} km</b><small>prévus</small></span><span>Conseillé<b>${vi.peak} km</b><small>${p.goalTime ? 'pour ton objectif' : 'pour ton niveau'}</small></span></div>
       <div class="gbar" aria-hidden="true"><i style="width:${Math.min(100, Math.max(3, vi.typical / vi.peak * 100))}%"></i></div>
-      <p class="hint">Ton volume dépend de tes distances de sortie chill et de sortie longue, plus les séances dures. Le programme te propose de les allonger quand tes semaines sont bien suivies, jusqu'à environ ${vi.peak} km${p.goalTime ? `, ce qu'on court en moyenne pour viser ${E.fmtTime(p.goalTime)}` : ''}, et de les raccourcir en cas de fatigue ou de douleur.</p>
+      <p class="hint">La semaine type part de tes repères de sortie chill et de sortie longue, plus les séances dures. Quand tes semaines sont suivies, le programme fait progresser les distances (environ 3 % par semaine, jusqu'à +25 %), puis te propose d'allonger tes repères, jusqu'à environ ${vi.peak} km${p.goalTime ? `, ce qu'on court en moyenne pour viser ${E.fmtTime(p.goalTime)}` : ''}, et de les raccourcir en cas de fatigue ou de douleur.</p>
     </div>`;
   }
 
@@ -675,6 +676,7 @@
     const rOpts = [[5, '5 km'], [10, '10 km'], [21.1, 'Semi'], [42.195, 'Marathon']].map(([v, l]) => `<option value="${v}" ${+p.refDist === v ? 'selected' : ''}>${l}</option>`).join('');
     const chips = E.DAYS.map((d, i) => `<label class="chipbox"><input type="checkbox" name="runDays" value="${i}" ${p.runDays.includes(i) ? 'checked' : ''}><span>${d.slice(0, 3)}</span></label>`).join('');
     const exc = new Set(p.exclude || []);
+    const nSel = p.sessions ? Math.min(7, Math.max(2, p.sessions)) : Math.max(2, p.runDays.length);
     const exChips = E.EXCLUDABLE.map(([k, l]) => `<label class="chipbox"><input type="checkbox" name="exclude" value="${k}" ${exc.has(k) ? 'checked' : ''}><span>${l}</span></label>`).join('');
     return `<form id="profile" class="form">
       <fieldset><legend>Ton objectif</legend>
@@ -692,9 +694,14 @@
         <label class="field"><span class="lbl">Kilomètres par semaine en ce moment</span><input id="baseKm" name="baseKm" type="number" min="0" max="150" inputmode="numeric" value="${p.baseKm ?? 20}"><small>Sert à proposer tes premières distances et à doser les séances dures au début.</small></label>
       </fieldset>
       <fieldset><legend>Tes disponibilités</legend>
-        <div class="field"><span class="lbl">Jours où tu peux courir</span><div class="chips">${chips}</div><small>4 ou 5 jours pour viser un chrono ambitieux.</small></div>
+        <div class="field"><span class="lbl">Jours où tu peux courir</span><div class="chips">${chips}</div><small>Coche tous les jours possibles : le programme choisit parmi eux.</small></div>
+        <label class="field"><span class="lbl">Séances par semaine</span><select id="sessions" name="sessions">${[2, 3, 4, 5, 6, 7].map(k => `<option value="${k}" ${k === nSel ? 'selected' : ''}>${k} séances</option>`).join('')}</select><small>Au plus le nombre de jours cochés. Les séances sont espacées au mieux ; 4 ou 5 pour viser un chrono ambitieux.</small></label>
         ${distFields(E.distances(p, 50), (p.exclude || []).includes('long'))}
         <label class="field"><span class="lbl">Jour de la sortie longue</span><select id="longDay" name="longDay">${E.DAYS.map((d, i) => `<option value="${i}" ${i === p.longDay ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
+        <details class="field prefs" ${Object.keys(p.prefDays || {}).length ? 'open' : ''}><summary class="lbl">Jours fixes (facultatif)</summary>
+          <small>Un type de séance qui revient toujours le même jour, par exemple l'entraînement de ton club. Le programme y place une séance de ce type, et ce que tu y fais compte comme fait.</small>
+          <div class="prefgrid">${E.DAYS.map((d, i) => `<label for="pref${i}">${d}</label><select id="pref${i}" name="pref${i}"><option value="">Pas de jour fixe</option>${E.PREFS.map(([k, l]) => `<option value="${k}" ${(p.prefDays || {})[i] === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`).join('')}</div>
+          <small>Seuls les jours cochés comptent. Le jour de la sortie longue reste réservé à la sortie longue.</small></details>
         <div class="field"><span class="lbl">Séances que tu ne veux pas faire</span><div class="chips">${exChips}</div>
           <small>Sans sortie longue, ce jour devient une sortie chill. Une séance dure exclue est remplacée par une séance d'une autre famille.</small></div>
       </fieldset>
@@ -718,6 +725,9 @@
     const distance = E.DIST[f.get('distance')] ? +f.get('distance') : 5;
     if (goalTime && (goalTime / distance < 150 || goalTime / distance > 600)) { toast(`Le chrono visé ne correspond pas à un ${E.DIST[distance].label} (entre ${E.fmtTime(150 * distance)} et ${E.fmtTime(600 * distance)}).`); return null; }
     const exclude = f.getAll('exclude').filter(k => E.EXCLUDABLE.some(x => x[0] === k));
+    const sessions = Math.max(2, Math.min(runDays.length, +f.get('sessions') || runDays.length));
+    const prefDays = {};
+    for (let i = 0; i < 7; i++) { const v = f.get('pref' + i); if (v && runDays.includes(i) && E.PREFS.some(x => x[0] === v)) prefDays[i] = v; }
     if (['vma', 'seuil', 'allure'].every(k => exclude.includes(k))) { toast('Garde au moins un type de séance de qualité.'); return null; }
     const chillKm = +f.get('chillKm'), longKm = f.has('longKm') ? +f.get('longKm') : (S.profile || {}).longKm;
     if (!(chillKm >= 3 && chillKm <= 25)) { toast('Sortie chill : entre 3 et 25 km.'); return null; }
@@ -727,7 +737,7 @@
     return Object.assign({}, old, {
       exclude, chillKm, longKm, ...(distChanged ? { distSet: today() } : {}),
       distance,
-      start: old.start || E.mondayOf(today()), runDays, longDay, baseKm: f.get('baseKm') !== '' && f.get('baseKm') != null && +f.get('baseKm') >= 0 ? +f.get('baseKm') : (old.baseKm ?? 15), created: old.created || old.start || today(),
+      start: old.start || E.mondayOf(today()), runDays, sessions, prefDays, longDay, baseKm: f.get('baseKm') !== '' && f.get('baseKm') != null && +f.get('baseKm') >= 0 ? +f.get('baseKm') : (old.baseKm ?? 15), created: old.created || old.start || today(),
       refDist, refTime, refDate: refTime ? (f.get('refDate') || today()) : null,
       raceName: String(f.get('raceName') || '').trim(), raceDate: f.get('raceDate') || null, goalTime,
       marks: old.marks || {}, moves: old.moves || {},
@@ -745,9 +755,11 @@
       <h2>Ton programme</h2>
       <div class="panel"><table class="tbl">
         <tr><td>Distance</td><td>${esc(LBL())}</td></tr>
-        <tr><td>Jours</td><td>${p.runDays.map(d => E.DAYS[d].slice(0, 3)).join(', ')}</td></tr>
-        <tr><td>Sortie chill</td><td>${km(E.distances(p, current().week.vdot).chill)} km</td></tr>
-        <tr><td>Sortie longue</td><td>${(p.exclude || []).includes('long') ? 'Exclue' : `${km(E.distances(p, current().week.vdot).long)} km, le ${E.DAYS[p.longDay].toLowerCase()}`}</td></tr>
+        <tr><td>Disponibilités</td><td>${p.runDays.map(d => E.DAYS[d].slice(0, 3)).join(', ')}</td></tr>
+        <tr><td>Séances</td><td>${E.nSess(p)} par semaine</td></tr>
+        ${Object.keys(p.prefDays || {}).length ? `<tr><td>Jours fixes</td><td>${Object.entries(p.prefDays).map(([d, t]) => `${E.DAYS[d]} : ${(E.PREFS.find(x => x[0] === t) || [, t])[1].toLowerCase()}`).join('<br>')}</td></tr>` : ''}
+        <tr><td>Sortie chill</td><td>environ ${km(E.distances(p, current().week.vdot).chill)} km (repère)</td></tr>
+        <tr><td>Sortie longue</td><td>${(p.exclude || []).includes('long') ? 'Exclue' : `environ ${km(E.distances(p, current().week.vdot).long)} km (repère), le ${E.DAYS[p.longDay].toLowerCase()}`}</td></tr>
         ${E.EXCLUDABLE.some(x => (p.exclude || []).includes(x[0])) ? `<tr><td>Séances exclues</td><td>${E.EXCLUDABLE.filter(x => p.exclude.includes(x[0])).map(x => x[1]).join(', ')}</td></tr>` : ''}
         <tr><td>Course</td><td>${p.raceDate ? `${esc(p.raceName || LBL())}, ${fdate(p.raceDate, { day: 'numeric', month: 'long' })}` : 'Pas encore choisie'}</td></tr>
         ${p.goalTime ? `<tr><td>Objectif</td><td>${E.fmtTime(p.goalTime)}</td></tr>` : ''}

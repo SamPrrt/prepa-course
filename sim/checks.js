@@ -30,12 +30,25 @@ function checkWeek(p, w, prev, out, ctx) {
     if (s.type !== 'race' && ((p.off || {})[s.date] || E.inPause(p, s.date))) v('days', `séance un jour indisponible ${s.date}`);
     if (s.type === 'easy' && s.km < 3) v('size', `chill trop courte ${s.km}`);
     if (s.type === 'long' && minutes(s) > 185) v('size', `sortie longue de ${Math.round(minutes(s))} min (${s.km} km)`);
-    if (s.hard && s.type !== 'race' && !s.test && s.km > Math.max(long ? long.km : 0, E.distances(p, w.vdot).chill * 1.3, 7) * 1.15) v('qcap', `séance dure ${s.km} km > longue ${long ? long.km : 0} km (${s.title})`);
+    if (s.hard && s.type !== 'race' && !s.test && s.km > Math.max(long ? long.km : 0, E.distances(p, w.vdot).chill * (w.level || 1) * 1.3, 7) * 1.15) v('qcap', `séance dure ${s.km} km > longue ${long ? long.km : 0} km (${s.title})`);
     if (s.hard && s.type !== 'race' && minutes(s) > 110) v('size', `séance dure de ${Math.round(minutes(s))} min (${s.title})`);
   }
-  // deux séances dures (ou course) consécutives alors qu'on pouvait les espacer
-  const hardDays = ss.filter(s => s.hard).map(s => E.dow(s.date)).sort((a, b) => a - b);
-  for (let i = 1; i < hardDays.length; i++) if (hardDays[i] - hardDays[i - 1] === 1 && !ss.some(s => s.type === 'race')) {
+  // nombre de séances : jamais plus que demandé
+  if (ss.length > E.nSess(p)) v('count', `${ss.length} séances pour ${E.nSess(p)} demandées`);
+  // jours fixes : la séance dure de la semaine va d'abord sur le jour fixe, et du bon type
+  const FAMS = { frac: ['vma', 'seuil'], vma: ['vma'], seuil: ['seuil'], allure: ['allure'], quality: null };
+  const exc = new Set(p.exclude || []);
+  if (w.phase !== 'race' && !/douleur|reprise après/.test(w.why || '')) for (const s of ss) {
+    const t = E.prefOf(p, E.dow(s.date));
+    if (!t || s.type === 'long') continue;
+    if (t === 'easy' && s.hard && !s.moved) v('pin', `séance dure un jour fixé en sortie chill (${s.title})`);
+    if (t !== 'easy' && !s.hard && ss.some(o => o.hard && !o.test && !E.prefOf(p, E.dow(o.date)))) v('pin', `jour fixe ${t} en sortie facile alors qu'une autre séance dure est prévue`);
+    if (t !== 'easy' && s.hard && !s.test && FAMS[t] && !FAMS[t].includes(s.type) && FAMS[t].some(f => !exc.has(f))) v('pinType', `jour fixe ${t} : séance ${s.type} (${s.title})`);
+  }
+  // deux séances dures (ou course) consécutives alors qu'on pouvait les espacer (sauf deux jours fixes côte à côte)
+  const hardDays = ss.filter(s => s.hard && !s.pinned).map(s => E.dow(s.date));
+  const allHard = ss.filter(s => s.hard).map(s => E.dow(s.date)).sort((a, b) => a - b);
+  for (let i = 1; i < allHard.length; i++) if (allHard[i] - allHard[i - 1] === 1 && (hardDays.includes(allHard[i]) || hardDays.includes(allHard[i - 1])) && !ss.some(s => s.type === 'race')) {
     const runDays = p.runDays.filter(d => !(p.off || {})[E.addDays(w.monday, d)]);
     v('hardAdj', `séances dures consécutives (${runDays.length} jours dispo : ${runDays.join(',')})`);
   }

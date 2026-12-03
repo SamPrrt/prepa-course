@@ -78,13 +78,14 @@ for (let seed = from; seed < from + N; seed++) {
       // progrès réel : selon la régularité, jusqu'à un plafond
       trueV = Math.min(ceiling, trueV + 0.2 * adherence * (load ? 1 : 0) * (trueV > 60 ? 0.7 : 1));
     }
-    if (p.raceDate && E.diffDays(p.start, p.raceDate) >= 16 * 7 && p.runDays.length >= 3 && !(p.exclude || []).includes('long'))
-      stats.longReach.push({ ratio: maxLong / E.cfg(p).raceLong, D: p.distance, seed, maxLong, accept: acceptRate });
+    if (p.raceDate && E.diffDays(p.start, p.raceDate) >= 16 * 7 && E.nSess(p) >= 3 && !(p.exclude || []).includes('long'))
+      stats.longReach.push({ ratio: maxLong / E.cfg(p).raceLong, D: p.distance, seed, maxLong, accept: +acceptRate.toFixed(2), longKm: p.longKm, n: E.nSess(p), base: p.baseKm });
     if (p.goalTime) stats.finalGap.push(E.predictTime(trueV, E.distOf(p) * 1000) / p.goalTime - 1);
   } catch (e) { stats.crashes++; v('plantage', seed, e.stack.split('\n').slice(0, 3).join(' | ')); }
 }
 const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN;
 const pct = (a, q) => { const b = a.slice().sort((x, y) => x - y); return b[Math.floor(q * (b.length - 1))]; };
+if (process.env.LR) for (const x of stats.longReach.filter(x => x.accept > 0).sort((a, b) => a.ratio - b.ratio).slice(0, 8)) console.log("LR", JSON.stringify(x));
 console.log(`${N} coureurs simulés, ${stats.weeks} semaines, ${stats.crashes} plantages`);
 console.log(`Erreur d'estimation de la forme (VDOT) : moyenne ${mean(stats.est).toFixed(2)}, 90e centile ${pct(stats.est, 0.9).toFixed(2)} ; après un test : moyenne ${mean(stats.estAfterTest).toFixed(2)}, 90e centile ${pct(stats.estAfterTest, 0.9).toFixed(2)}`);
 console.log(`Propositions acceptées : ${stats.sugg.up} hausses, ${stats.sugg.down} baisses, ${stats.sugg.osc} allers-retours`);

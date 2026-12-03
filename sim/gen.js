@@ -8,7 +8,7 @@ function profile(seed, opts = {}) {
   const r = rng(seed * 7919 + 13);
   const distance = opts.distance ?? pick(r, [5, 5, 10, 10, 21.1, 21.1, 42.195]);
   const vdot = opts.vdot ?? Math.round(between(r, 27, 74) * 10) / 10;
-  const nDays = opts.nDays ?? pick(r, [2, 3, 3, 4, 4, 4, 5, 5, 6, 7]);
+  const nDays = opts.nDays ?? pick(r, [2, 3, 3, 4, 4, 4, 5, 5, 6, 7, 7]);
   const all = [0, 1, 2, 3, 4, 5, 6];
   const runDays = all.slice().sort(() => r() - 0.5).slice(0, nDays).sort((a, b) => a - b);
   const longDay = r() < 0.85 ? pick(r, runDays) : pick(r, all);
@@ -49,6 +49,17 @@ function profile(seed, opts = {}) {
   if (r() < 0.25) { const from = E.addDays(start, Math.floor(between(r, 14, 150))); p.pauses.push({ kind: pick(r, ['injury', 'ill', 'break']), from, to: r() < 0.9 ? E.addDays(from, Math.floor(between(r, 2, 40))) : null }); }
   if (r() < 0.3) for (let i = 0; i < 10; i++) p.feel[E.addDays(start, Math.floor(between(r, 0, 200)))] = { r: 1 + Math.floor(r() * 4), hard: r() < 0.4, pain: r() < 0.1 };
   p.marks = {}; p.moves = {};
+  // séances par semaine (moins que les jours dispo) et jours fixes (club…), tirés à part pour garder les autres tirages
+  const r2 = rng(seed * 104729 + 7);
+  if (opts.sessions !== undefined) p.sessions = opts.sessions;
+  else if (r2() < 0.55 && nDays > 2) p.sessions = 2 + Math.floor(r2() * (nDays - 1));
+  if (opts.prefDays) p.prefDays = opts.prefDays;
+  else if (r2() < 0.4) {
+    p.prefDays = {};
+    const types = ['frac', 'frac', 'vma', 'seuil', 'allure', 'quality', 'easy'];
+    const k = r2() < 0.75 ? 1 : 2;
+    for (let i = 0; i < k; i++) p.prefDays[pick(r2, r2() < 0.9 ? runDays : all)] = pick(r2, types);
+  }
   p._vdot = vdot;
   return p;
 }
