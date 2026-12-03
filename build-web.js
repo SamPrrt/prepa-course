@@ -47,8 +47,10 @@ const pwa = `
   };
   // mises à jour : la nouvelle version attend l'accord de la personne
   if ('serviceWorker' in navigator) {
+    // recharge seulement après « Mettre à jour » (pas à la toute première installation)
+    const hadController = !!navigator.serviceWorker.controller;
     let reloading = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload(); } });
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloading) { reloading = true; location.reload(); } });
     navigator.serviceWorker.register('sw.js').then(reg => {
       const offer = w => show('Nouvelle version de l’appli disponible.', () => { bar.hidden = true; w.postMessage('skip'); }, 'Mettre à jour');
       if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
