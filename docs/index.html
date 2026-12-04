@@ -2452,9 +2452,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
     const dOpts = E.DISTANCES.map(d => `<option value="${d}" ${d === dist ? 'selected' : ''}>${E.DIST[d].label.replace(/^./, c => c.toUpperCase())}</option>`).join('');
     const rOpts = [[5, '5 km'], [10, '10 km'], [21.1, 'Semi'], [42.195, 'Marathon']].map(([v, l]) => `<option value="${v}" ${+p.refDist === v ? 'selected' : ''}>${l}</option>`).join('');
     const chips = E.DAYS.map((d, i) => `<label class="chipbox"><input type="checkbox" name="runDays" value="${i}" ${p.runDays.includes(i) ? 'checked' : ''}><span>${d.slice(0, 3)}</span></label>`).join('');
-    const exc = new Set(p.exclude || []);
     const nSel = p.sessions ? Math.min(7, Math.max(2, p.sessions)) : Math.max(2, p.runDays.length);
-    const exChips = E.EXCLUDABLE.map(([k, l]) => `<label class="chipbox"><input type="checkbox" name="exclude" value="${k}" ${exc.has(k) ? 'checked' : ''}><span>${l}</span></label>`).join('');
     return `<form id="profile" class="form">
       <fieldset><legend>Ton objectif</legend>
         <label class="field"><span class="lbl">Distance préparée</span><select id="distance" name="distance">${dOpts}</select></label>
@@ -2479,8 +2477,6 @@ if (typeof module !== 'undefined') module.exports = Sync;
           <small>Un type de séance qui revient toujours le même jour, par exemple l'entraînement de ton club. Le programme y place une séance de ce type, et ce que tu y fais compte comme fait.</small>
           <div class="prefgrid">${E.DAYS.map((d, i) => `<label for="pref${i}">${d}</label><select id="pref${i}" name="pref${i}"><option value="">Pas de jour fixe</option>${E.PREFS.map(([k, l]) => `<option value="${k}" ${(p.prefDays || {})[i] === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`).join('')}</div>
           <small>Seuls les jours cochés comptent. Le jour de la sortie longue reste réservé à la sortie longue.</small></details>
-        <div class="field"><span class="lbl">Séances que tu ne veux pas faire</span><div class="chips">${exChips}</div>
-          <small>Sans sortie longue, ce jour devient une sortie chill. Une séance dure exclue est remplacée par une séance d'une autre famille.</small></div>
       </fieldset>
       <fieldset><legend>Ta course ${first ? '(plus tard)' : ''}</legend>
         <small class="lead">Laisse vide tant que tu n'as pas choisi : le programme démarre quand même aujourd'hui.</small>
@@ -2504,18 +2500,16 @@ if (typeof module !== 'undefined') module.exports = Sync;
     if (refTime && (refTime / refDist < 150 || refTime / refDist > 600)) { toast('Le chrono récent semble incohérent avec la distance.'); return null; }
     const distance = E.DIST[f.get('distance')] ? +f.get('distance') : 5;
     if (goalTime && (goalTime / distance < 150 || goalTime / distance > 600)) { toast(`Le chrono visé ne correspond pas à un ${E.DIST[distance].label} (entre ${E.fmtTime(150 * distance)} et ${E.fmtTime(600 * distance)}).`); return null; }
-    const exclude = f.getAll('exclude').filter(k => E.EXCLUDABLE.some(x => x[0] === k));
     const sessions = Math.max(2, Math.min(runDays.length, +f.get('sessions') || runDays.length));
     const prefDays = {};
     for (let i = 0; i < 7; i++) { const v = f.get('pref' + i); if (v && runDays.includes(i) && E.PREFS.some(x => x[0] === v)) prefDays[i] = v; }
-    if (['vma', 'seuil', 'allure'].every(k => exclude.includes(k))) { toast('Garde au moins un type de séance de qualité.'); return null; }
     const chillKm = +f.get('chillKm'), longKm = f.has('longKm') ? +f.get('longKm') : (S.profile || {}).longKm;
     if (!(chillKm >= 3 && chillKm <= 25)) { toast('Sortie chill : entre 3 et 25 km.'); return null; }
     if (f.has('longKm') && !(longKm >= 5 && longKm <= 45)) { toast('Sortie longue : entre 5 et 45 km.'); return null; }
     const old = S.profile || {};
     const distChanged = chillKm !== old.chillKm || longKm !== old.longKm;
     return Object.assign({}, old, {
-      exclude, chillKm, longKm, ...(distChanged ? { distSet: today() } : {}),
+      exclude: [], chillKm, longKm, ...(distChanged ? { distSet: today() } : {}),
       v2From: old.v2From || (old.start ? E.addDays(E.mondayOf(today()), 7) : E.mondayOf(today())),
       distance,
       start: old.start || E.mondayOf(today()), runDays, sessions, prefDays, longDay, baseKm: f.get('baseKm') !== '' && f.get('baseKm') != null && +f.get('baseKm') >= 0 ? +f.get('baseKm') : (old.baseKm ?? 15), created: old.created || old.start || today(),
@@ -2541,7 +2535,6 @@ if (typeof module !== 'undefined') module.exports = Sync;
         ${Object.keys(p.prefDays || {}).length ? `<tr><td>Jours fixes</td><td>${Object.entries(p.prefDays).map(([d, t]) => `${E.DAYS[d]} : ${(E.PREFS.find(x => x[0] === t) || [, t])[1].toLowerCase()}`).join('<br>')}</td></tr>` : ''}
         <tr><td>Sortie chill</td><td>environ ${km(E.distances(p, current().week.vdot).chill)} km (repère)</td></tr>
         <tr><td>Sortie longue</td><td>${(p.exclude || []).includes('long') ? 'Exclue' : `environ ${km(E.distances(p, current().week.vdot).long)} km (repère), le ${E.DAYS[p.longDay].toLowerCase()}`}</td></tr>
-        ${E.EXCLUDABLE.some(x => (p.exclude || []).includes(x[0])) ? `<tr><td>Séances exclues</td><td>${E.EXCLUDABLE.filter(x => p.exclude.includes(x[0])).map(x => x[1]).join(', ')}</td></tr>` : ''}
         <tr><td>Course</td><td>${p.raceDate ? `${esc(p.raceName || LBL())}, ${fdate(p.raceDate, { day: 'numeric', month: 'long' })}` : 'Pas encore choisie'}</td></tr>
         ${p.goalTime ? `<tr><td>Objectif</td><td>${E.fmtTime(p.goalTime)}</td></tr>` : ''}
         <tr><td>Début</td><td>${fdate(p.start, { day: 'numeric', month: 'long' })}</td></tr>
@@ -2735,6 +2728,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
     // programmes existants : la version 2 du moteur (jours et séances qui varient) s'applique à partir de la semaine
     // suivante, pour ne pas changer la semaine en cours ni réécrire l'historique
     if (S && S.profile && !S.profile.v2From) { S.profile.v2From = E.addDays(E.mondayOf(today()), 7); save(); }
+    if (S && S.profile && (S.profile.exclude || []).length) { S.profile.exclude = []; save(); } // « Séances que tu ne veux pas faire » retiré
     if (S && S.profile && 'longQ' in S.profile) { delete S.profile.longQ; save(); } // ancienne option « seuil dans la sortie longue », retirée
     const kept = snapForm();
     renderView();
