@@ -795,6 +795,7 @@
         <label class="field"><span class="lbl">Séances par semaine</span><select id="sessions" name="sessions">${[2, 3, 4, 5, 6, 7].map(k => `<option value="${k}" ${k === nSel ? 'selected' : ''}>${k} séances</option>`).join('')}</select><small>Au plus le nombre de jours cochés. Les séances sont espacées au mieux ; 4 ou 5 pour viser un chrono ambitieux.</small></label>
         ${distFields(E.distances(p, 50), (p.exclude || []).includes('long'))}
         <label class="field"><span class="lbl">Jour de la sortie longue</span><select id="longDay" name="longDay">${E.DAYS.map((d, i) => `<option value="${i}" ${i === p.longDay ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
+        <label class="checkline"><input type="checkbox" name="longQ" value="1" ${p.longQ ? 'checked' : ''}><span><b>Du seuil dans la sortie longue</b><small>Ton travail au seuil se fait au milieu de la sortie longue (par exemple 2 × 10 min, ou 20 min de tempo) au lieu d'une séance de seuil à part. Pas pendant la reprise, les semaines allégées ni l'affûtage. Commence la semaine prochaine.</small></span></label>
         <details class="field prefs" ${Object.keys(p.prefDays || {}).length ? 'open' : ''}><summary class="lbl">Jours fixes (facultatif)</summary>
           <small>Un type de séance qui revient toujours le même jour, par exemple l'entraînement de ton club. Le programme y place une séance de ce type, et ce que tu y fais compte comme fait.</small>
           <div class="prefgrid">${E.DAYS.map((d, i) => `<label for="pref${i}">${d}</label><select id="pref${i}" name="pref${i}"><option value="">Pas de jour fixe</option>${E.PREFS.map(([k, l]) => `<option value="${k}" ${(p.prefDays || {})[i] === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`).join('')}</div>
@@ -834,8 +835,11 @@
     if (f.has('longKm') && !(longKm >= 5 && longKm <= 45)) { toast('Sortie longue : entre 5 et 45 km.'); return null; }
     const old = S.profile || {};
     const distChanged = chillKm !== old.chillKm || longKm !== old.longKm;
+    // option sortie longue avec seuil : date d'activation (s'applique aux semaines qui commencent après)
+    const longQ = f.get('longQ') === '1' ? (old.longQ || E.mondayOf(today())) : null;
     return Object.assign({}, old, {
-      exclude, chillKm, longKm, ...(distChanged ? { distSet: today() } : {}),
+      exclude, chillKm, longKm, ...(distChanged ? { distSet: today() } : {}), longQ,
+      v2From: old.v2From || (old.start ? E.addDays(E.mondayOf(today()), 7) : E.mondayOf(today())),
       distance,
       start: old.start || E.mondayOf(today()), runDays, sessions, prefDays, longDay, baseKm: f.get('baseKm') !== '' && f.get('baseKm') != null && +f.get('baseKm') >= 0 ? +f.get('baseKm') : (old.baseKm ?? 15), created: old.created || old.start || today(),
       refDist, refTime, refDate: refTime ? (f.get('refDate') || today()) : null,
@@ -859,7 +863,7 @@
         <tr><td>Séances</td><td>${E.nSess(p)} par semaine</td></tr>
         ${Object.keys(p.prefDays || {}).length ? `<tr><td>Jours fixes</td><td>${Object.entries(p.prefDays).map(([d, t]) => `${E.DAYS[d]} : ${(E.PREFS.find(x => x[0] === t) || [, t])[1].toLowerCase()}`).join('<br>')}</td></tr>` : ''}
         <tr><td>Sortie chill</td><td>environ ${km(E.distances(p, current().week.vdot).chill)} km (repère)</td></tr>
-        <tr><td>Sortie longue</td><td>${(p.exclude || []).includes('long') ? 'Exclue' : `environ ${km(E.distances(p, current().week.vdot).long)} km (repère), le ${E.DAYS[p.longDay].toLowerCase()}`}</td></tr>
+        <tr><td>Sortie longue</td><td>${(p.exclude || []).includes('long') ? 'Exclue' : `environ ${km(E.distances(p, current().week.vdot).long)} km (repère), le ${E.DAYS[p.longDay].toLowerCase()}${p.longQ && !(p.exclude || []).includes('seuil') ? ', avec du seuil' : ''}`}</td></tr>
         ${E.EXCLUDABLE.some(x => (p.exclude || []).includes(x[0])) ? `<tr><td>Séances exclues</td><td>${E.EXCLUDABLE.filter(x => p.exclude.includes(x[0])).map(x => x[1]).join(', ')}</td></tr>` : ''}
         <tr><td>Course</td><td>${p.raceDate ? `${esc(p.raceName || LBL())}, ${fdate(p.raceDate, { day: 'numeric', month: 'long' })}` : 'Pas encore choisie'}</td></tr>
         ${p.goalTime ? `<tr><td>Objectif</td><td>${E.fmtTime(p.goalTime)}</td></tr>` : ''}
@@ -1051,6 +1055,9 @@
   }
 
   function render() {
+    // programmes existants : la version 2 du moteur (jours et séances qui varient) s'applique à partir de la semaine
+    // suivante, pour ne pas changer la semaine en cours ni réécrire l'historique
+    if (S && S.profile && !S.profile.v2From) { S.profile.v2From = E.addDays(E.mondayOf(today()), 7); save(); }
     const kept = snapForm();
     renderView();
     restoreForm(kept);

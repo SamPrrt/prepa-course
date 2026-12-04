@@ -31,7 +31,7 @@ function checkWeek(p, w, prev, out, ctx) {
     if (s.type === 'easy' && s.km < 3) v('size', `chill trop courte ${s.km}`);
     if (s.type === 'long' && minutes(s) > 185) v('size', `sortie longue de ${Math.round(minutes(s))} min (${s.km} km)`);
     if (s.hard && s.type !== 'race' && !s.test && s.km > Math.max(long ? long.km : 0, E.distances(p, w.vdot).chill * (w.level || 1) * 1.3, 7) * 1.15) v('qcap', `séance dure ${s.km} km > longue ${long ? long.km : 0} km (${s.title})`);
-    if (s.hard && s.type !== 'race' && minutes(s) > 110) v('size', `séance dure de ${Math.round(minutes(s))} min (${s.title})`);
+    if (s.hard && s.type !== 'race' && s.type !== 'long' && minutes(s) > 110) v('size', `séance dure de ${Math.round(minutes(s))} min (${s.title})`);
   }
   // nombre de séances : jamais plus que demandé
   if (ss.length > E.nSess(p)) v('count', `${ss.length} séances pour ${E.nSess(p)} demandées`);
@@ -54,8 +54,17 @@ function checkWeek(p, w, prev, out, ctx) {
   }
   // part de l'intensité (travail dur hors échauffement), sur les semaines normales
   const work = ss.filter(s => s.hard && s.type !== 'race').reduce((a, s) => a + workKm(s), 0);
-  if (vol >= 20 && !ss.some(s => s.test) && ss.filter(s => s.hard).length >= 2 && work / vol > 0.27 && w.phase !== 'race') v('intensity', `${Math.round(work / vol * 100)} % du volume en intensité (${Math.round(work)}/${Math.round(vol)} km)`);
+  if (vol >= 20 && !ss.some(s => s.test) && ss.filter(s => s.hard).length >= 2 && work / vol > (p.v2From && ss.length <= 3 ? 0.31 : 0.27) && w.phase !== 'race') v('intensity', `${Math.round(work / vol * 100)} % du volume en intensité (${Math.round(work)}/${Math.round(vol)} km)`);
   if (long && ss.length >= 3 && !p.longKm && long.km / vol > 0.55 && w.phase !== 'race') v('longShare', `sortie longue ${long.km} km = ${Math.round(long.km / vol * 100)} % de la semaine`);
+  // sortie longue avec seuil : le seuil au milieu, du facile avant et après, jamais à côté d'une autre séance dure
+  for (const s of ss.filter(x => x.longQ)) {
+    const w0 = workKm(s);
+    if (w0 > s.km * 0.55) v('longQ', `trop de seuil dans la sortie longue (${w0.toFixed(1)} / ${s.km} km)`);
+    const mt = s.title.match(/(\d+) × (\d+) min/), mins = mt ? mt[1] * mt[2] : +(s.title.match(/(\d+) min tempo/) || [])[1];
+    if (!(mins >= 15)) v('longQ', `seuil trop court dans la sortie longue (${s.title})`);
+    if (w.recovery || w.taper || w.phase === 'race' || w.phase === 'reprise') v('longQ', 'sortie longue avec seuil en semaine allégée / affûtage / reprise');
+    if (ss.some(o => o !== s && o.hard && o.type === 'seuil' && !o.pinned && !o.test)) v('longQ', 'une autre séance de seuil la même semaine');
+  }
   // allures
   const pc = w.paces;
   if (!(pc.eSlow > pc.eFast && pc.eFast > pc.T && pc.T > pc.I && pc.I > pc.R)) v('paces', `ordre des allures`);

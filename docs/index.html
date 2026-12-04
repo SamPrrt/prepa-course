@@ -614,6 +614,16 @@ const Engine = (() => {
       return Q('seuil', `Tempo ${m} min`, WU + CD + m * 60 / p.T, [p.T, p.eSlow],
         [warm(p), `${m} min en continu à ${fp(p.T)} /km.`, 'Régulier du début à la fin : si tu dois ralentir, c\'est que tu es parti trop vite.', cool()],
         [st('active', { s: m * 60 }, band(p.T), 'Tempo')]); },
+    cruise: (V, p, s) => { const n = Math.max(3, Math.round(clamp(V / 5, 4, 8) * s));
+      return Q('seuil', `Seuil ${n} × 1000 m`, WU + CD + n * (1 + 60 / (p.eSlow + 60)), [p.T, p.eSlow],
+        [warm(p), `${n} × 1000 m à ${fp(p.T)} /km (${repDur(1000, p.T)} par répétition), 1 min de trot entre chaque.`, 'Du seuil découpé : la récupération courte garde l\'effort continu sans le subir.', cool()],
+        [rep(n, [st('active', { m: 1000 }, band(p.T), '1000 m'), trot(60)])]); },
+    pyra: (V, p, s) => { const top = V * s >= 40 && s > 0.6 ? 4 : 3;
+      const seq = [...Array(top).keys()].map(i => i + 1).concat([...Array(top - 1).keys()].map(i => top - 1 - i));
+      const on = seq.reduce((a, m) => a + m, 0);
+      return Q('vma', `Pyramide ${seq.join('-')} min`, WU + CD + on * 60 / p.I + on * 30 / (p.eSlow + 60), [p.I, p.eSlow],
+        [warm(p), `${seq.join('-')} min à ${fp(p.I)} /km, avec moitié moins de trot après chaque bloc (30 s après 1 min, 1 min après 2 min…).`, 'Monte en puissance jusqu\'au sommet, puis garde la même allure en redescendant.', cool()],
+        seq.flatMap(m => [st('active', { s: m * 60 }, band(p.I), `${m} min`), trot(m * 30)])); },
     // allure course actuelle, en blocs de plus en plus longs selon la distance
     a1000: (V, p, s) => { const n = Math.max(3, Math.round(clamp(V / 6, 4, 6) * s));
       return Q('allure', `Allure ${p.label} : ${n} × 1000 m`, WU + CD + n * 1.3, [p.pR, p.eSlow],
@@ -699,13 +709,18 @@ const Engine = (() => {
   const EXCLUDABLE = [['long', 'Sortie longue'],
     ['vma', 'Fractionné court (VMA, 30/30, fartlek)'], ['seuil', 'Seuil et tempo'], ['allure', 'Allure course']];
   const FAM = { fartlek: 'vma', v3030: 'vma', v400: 'vma', v800: 'vma', seuil: 'seuil', tempo: 'seuil',
-    a1000: 'allure', a1600: 'allure', a2000: 'allure', a400: 'allure', obj: 'allure' };
+    a1000: 'allure', a1600: 'allure', a2000: 'allure', a400: 'allure', obj: 'allure', cruise: 'seuil', pyra: 'vma' };
+  /* Séances ajoutées aux rotations (programmes à partir de la version 2 : voir v2From). */
+  const ROT_ADD = { 5: { dev: [['pyra'], ['cruise']], spec: [['pyra'], ['cruise']] }, '5g': { dev: [['pyra'], ['cruise']], spec: [[], ['cruise']] },
+    10: { dev: [['pyra'], ['cruise']], spec: [[], ['cruise']] }, 21.1: { dev: [['pyra'], ['cruise']], spec: [[], ['cruise']] },
+    42.195: { dev: [['pyra'], ['cruise']], spec: [[], ['cruise']] } };
   /* Distances des sorties chill et longue : celles des réglages, sinon une valeur par défaut d'après le volume et le niveau. */
   function distances(profile, vdot) {
     const c = cfg(profile), base = profile.baseKm ?? 15;
     // valeurs proposées : une semaine type proche du volume actuel (+10 %), séances dures comprises (environ 10 km chacune)
     const n = nSess(profile), hasLong = n >= 2 && !(profile.exclude || []).includes('long');
-    const nQ = n <= 3 && (vdot || 45) < 40 ? 1 : n >= 3 ? 2 : 1, nChill = Math.max(1, n - nQ - (hasLong ? 1 : 0));
+    const beg = profile.v2From ? (vdot || 45) < 33 || base < 10 : (vdot || 45) < 40;
+    const nQ = n <= 3 && beg ? 1 : n >= 3 ? 2 : 1, nChill = Math.max(1, n - nQ - (hasLong ? 1 : 0));
     let long = r5(clamp(Math.max(base * 0.35, 6 + ((vdot || 45) - 35) * 0.35), 5, c.longMax));
     const chillFor = L => r5(clamp((base * 1.1 - (hasLong ? L : 0) - 10 * nQ) / nChill, 4, Math.max(4, Math.min(c.perDay, hasLong ? L * 0.8 : c.perDay))));
     let chill = chillFor(long);
@@ -720,8 +735,9 @@ const Engine = (() => {
       steps: [`${String(km).replace('.', ',')} km tranquilles, sans regarder la montre : entre ${fp(p.eFast)} et ${fp(p.eSlow)} /km.`, 'Tu dois pouvoir discuter tout du long. C\'est ce qui construit l\'endurance et fait assimiler les séances dures.'],
       wo: [st('active', { m: km * 1000 }, [p.eFast, p.eSlow], 'Chill')] };
   }
-  /* `block` : kilomètres de fin à allure course (semi et marathon, en phase spécifique). */
-  function longRun(km, p, block) {
+  /* `block` : kilomètres de fin à allure course (semi et marathon, en phase spécifique).
+     `thr` : { min, blocks } minutes au seuil au milieu de la sortie (option « sortie longue avec seuil »). */
+  function longRun(km, p, block, thr) {
     km = r5(km);
     if (block) {
       block = Math.min(Math.round(block), Math.floor(km * 0.45));
@@ -730,50 +746,85 @@ const Engine = (() => {
           'Teste ce que tu boiras et mangeras le jour de la course : c\'est le moment de le faire.'],
         wo: [st('active', { m: (km - block) * 1000 }, [p.eFast, p.eSlow], 'Facile'), st('active', { m: block * 1000 }, band(p.pG, 0.02), 'Allure course')] };
     }
+    if (thr) {
+      // seuil au milieu de la sortie : au moins 45 % de la distance en facile avant et après, 4 km au minimum
+      const trotKm = sec => sec / (p.eSlow + 60);
+      let min = thr.min;
+      const len = m => { const b = thr.blocks ? Math.max(1, Math.round(m / 10)) : 1; return { b, km: m * 60 / p.T + trotKm(120) * (b - 1) }; };
+      while (min > 15 && km - len(min).km < Math.max(4, km * 0.45)) min -= 5;
+      const { b, km: hardKm } = len(min);
+      if (km - hardKm < Math.max(3, km * 0.45)) return longRun(km, p); // trop courte pour loger le seuil
+      const each = Math.round(min / b), easyKm = km - hardKm, before = r5(easyKm * 0.6), after = Math.max(1, r5(easyKm - before));
+      const what = b > 1 ? `${b} × ${each} min à ${fp(p.T)} /km (allure seuil), 2 min de trot entre les blocs` : `${min} min en continu à ${fp(p.T)} /km (allure seuil)`;
+      return { type: 'long', longQ: true, title: b > 1 ? `Sortie longue avec ${b} × ${each} min seuil` : `Sortie longue avec ${min} min tempo`, km, hard: true, pace: [p.T, p.eSlow],
+        steps: [`${String(before).replace('.', ',')} km faciles (${fp(p.eFast)}–${fp(p.eSlow)} /km).`, `Puis ${what}.`, `Termine par ${String(after).replace('.', ',')} km faciles.`,
+          'Le seuil se court « confortablement difficile » : quelques mots possibles, pas une phrase. Si tu dois ralentir en fin de bloc, c\'est que tu es parti trop vite.'],
+        wo: [st('warmup', { m: before * 1000 }, [p.eFast, p.eSlow], 'Facile'),
+          ...(b > 1 ? [rep(b, [st('active', { s: each * 60 }, band(p.T), 'Seuil'), trot(120)])] : [st('active', { s: min * 60 }, band(p.T), 'Tempo')]),
+          st('cooldown', { m: after * 1000 }, [p.eFast, p.eSlow], 'Facile')] };
+    }
     return { type: 'long', title: 'Sortie longue', km, hard: false, pace: [p.eFast, p.eSlow],
       steps: [`${km} km à allure facile et régulière (${fp(p.eFast)}–${fp(p.eSlow)} /km).`, 'C\'est la base de ton endurance : la vitesse ne compte pas, la régularité si.'],
       wo: [st('active', { m: km * 1000 }, [p.eFast, p.eSlow], 'Sortie longue')] };
   }
 
   /* Espace au maximum les séances dures dans la semaine (semaine vue comme circulaire). */
-  function pickHardDays(cands, fixed, k, hardFixed = []) {
+  function pickHardDays(cands, fixed, k, hardFixed = [], turn = null) {
     if (k <= 0 || !cands.length) return [];
     k = Math.min(k, cands.length);
     const gap = (a, b) => { const d = Math.abs(a - b); return Math.min(d, 7 - d); };
     let best = [], bestScore = -1;
+    const all0 = [];
     const rec = (start, chosen) => {
       if (chosen.length === k) {
         for (let i = 0; i < chosen.length; i++) for (let j = i + 1; j < chosen.length; j++) if (gap(chosen[i], chosen[j]) < 2) return;
         for (const a of chosen) for (const b of hardFixed) if (gap(a, b) < 2) return;
         const all = [...fixed, ...chosen]; let mn = 7, sum = 0;
         for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) { const g = gap(all[i], all[j]); mn = Math.min(mn, g); sum += g; }
+        all0.push({ c: chosen.slice(), mn, sum });
         if (mn * 100 + sum > bestScore) { bestScore = mn * 100 + sum; best = chosen.slice(); }
         return;
       }
       for (let i = start; i < cands.length; i++) rec(i + 1, [...chosen, cands[i]]);
     };
     rec(0, []);
-    return best.length || k <= 0 ? best : pickHardDays(cands, fixed, k - 1, hardFixed);
+    // variété : on tourne entre les choix bien espacés (au moins un jour de repos entre deux séances dures, écart total presque égal)
+    if (turn !== null && best.length && Math.floor(bestScore / 100) >= 2) {
+      const mn0 = Math.floor(bestScore / 100), sum0 = bestScore % 100;
+      const ok = all0.filter(x => x.mn >= Math.min(mn0, 2) && x.sum >= sum0 - 2).sort((a, b) => b.sum - a.sum || a.c.join() .localeCompare(b.c.join()));
+      best = ok[((turn % ok.length) + ok.length) % ok.length].c;
+    }
+    return best.length || k <= 0 ? best : pickHardDays(cands, fixed, k - 1, hardFixed, turn);
   }
 
   /* Choisit k jours parmi les jours disponibles, les plus régulièrement espacés possible, en gardant les jours imposés. */
-  function chooseDays(avail, k, must) {
+  function chooseDays(avail, k, must, turn = null, rank = null) {
     must = must.filter((d, i, a) => avail.includes(d) && a.indexOf(d) === i).slice(0, k);
     if (k >= avail.length) return avail.slice();
     const rest = avail.filter(d => !must.includes(d));
     let best = null, bs = -Infinity;
+    const all0 = [];
     const rec = (start, ch) => {
       if (ch.length === k - must.length) {
         const all = [...must, ...ch].sort((a, b) => a - b);
         let mn = 7, sq = 0;
         for (let i = 0; i < all.length; i++) { const g = i + 1 < all.length ? all[i + 1] - all[i] : 7 - all[i] + all[0]; mn = Math.min(mn, g); sq += g * g; }
         const score = mn * 1000 - sq;
+        all0.push({ all, score, mn, r: rank ? rank(all) : 0 });
         if (score > bs) { bs = score; best = all; }
         return;
       }
       for (let i = start; i < rest.length; i++) rec(i + 1, [...ch, rest[i]]);
     };
     rec(0, []);
+    // variété : une semaine sur l'autre, un autre jeu de jours aussi bien répartis
+    if (turn !== null && best) {
+      // à répartition égale, on garde les jeux de jours qui permettent le mieux d'espacer les séances dures
+      const mn0 = Math.max(...all0.map(x => x.mn)), top = all0.filter(x => x.mn === mn0), r0 = Math.max(...top.map(x => x.r));
+      const pool = top.filter(x => x.r === r0), bs0 = Math.max(...pool.map(x => x.score));
+      const ok = pool.filter(x => x.score >= bs0 - 4).sort((a, b) => b.score - a.score || a.all.join().localeCompare(b.all.join()));
+      best = ok[((turn % ok.length) + ok.length) % ok.length].all;
+    }
     return best || avail.slice(0, k);
   }
   /* Sorties chill d'une même semaine : une plus courte, une plus longue, pour varier (moyenne inchangée). */
@@ -832,23 +883,51 @@ const Engine = (() => {
       return out.sort((a, b) => a.date < b.date ? -1 : 1);
     }
 
+    // version 2 (semaines à partir de profile.v2From) : jours et séances qui varient, deux séances dures dès 3 sorties
+    const v2 = !!profile.v2From && monday >= profile.v2From;
+    const turn = v2 ? info.idx : null;
     const pinned0 = avail.filter(d => prefOf(profile, d) && (ex.has('long') || d !== profile.longDay));
-    const days = chooseDays(avail, K, [...(ex.has('long') ? [] : [profile.longDay]), ...pinned0]);
+    // note d'un jeu de jours : écart (plafonné à 2) qu'on peut laisser entre les séances dures et la sortie longue
+    const gap7 = (a, b) => Math.min(Math.abs(a - b), 7 - Math.abs(a - b));
+    const rankDays = set => {
+      const L = ex.has('long') || !set.includes(profile.longDay) ? null : profile.longDay;
+      const c = set.filter(d => d !== L && !pinned0.includes(d)), k = Math.min(K >= 3 ? 2 : 1, c.length);
+      let best = 0;
+      for (let i = 0; i < c.length; i++) for (let j = k === 2 ? i + 1 : i; j < (k === 2 ? c.length : i + 1); j++) {
+        const g = Math.min(k === 2 ? gap7(c[i], c[j]) : 7, L === null ? 7 : gap7(c[i], L), L === null || k < 2 ? 7 : gap7(c[j], L));
+        best = Math.max(best, Math.min(g, 2));
+      }
+      return best;
+    };
+    const days = chooseDays(avail, K, [...(ex.has('long') ? [] : [profile.longDay]), ...pinned0], turn, v2 ? rankDays : null);
     const n = days.length;
     const longDay = days.includes(profile.longDay) ? profile.longDay : days[n - 1];
     const pins = days.filter(d => (ex.has('long') || d !== longDay) && prefOf(profile, d));
     const qPins = pins.filter(d => prefOf(profile, d) !== 'easy'), easyPins = pins.filter(d => prefOf(profile, d) === 'easy');
     // un seul jour disponible : la sortie longue (la plus utile), sans séance dure
     const hasLong = (n >= 2 || n === 1) && !ex.has('long');
-    const okKey = k => !ex.has(FAM[k]) && !(adj.noVma && FAM[k] === 'vma');
-    const rot = ROT[p.D === 5 && p.hasGoal ? '5g' : p.D][info.phase];
-    let nQ = !rot.flat().some(okKey) ? 0 : info.phase === 'reprise' || info.recovery || info.taper === 1 ? 1 : (n >= 3 ? 2 : 1);
+    let okKey = k => !ex.has(FAM[k]) && !(adj.noVma && FAM[k] === 'vma');
+    const rk = p.D === 5 && p.hasGoal ? '5g' : p.D, add = v2 && (ROT_ADD[rk] || {})[info.phase];
+    const rot = ROT[rk][info.phase].map((fam, i) => add ? [...fam, ...(add[i] || [])] : fam);
+    const beginner = v2 ? p.vdot < 33 || (profile.baseKm ?? 15) < 10 : p.vdot < 40;
+    let nQ = !rot.flat().some(okKey) ? 0 : info.recovery || info.taper === 1 ? 1 : info.phase === 'reprise' ? (v2 && n >= 3 && !beginner ? 2 : 1) : (n >= 3 ? 2 : 1);
     if (n === 1 && hasLong) nQ = 0;
-    if (n <= 3 && p.vdot < 40) nQ = Math.min(nQ, 1); // débutant sur 3 jours : une seule séance dure, le reste en endurance
+    if (n <= 3 && beginner) nQ = Math.min(nQ, 1); // débutant sur 3 jours : une seule séance dure, le reste en endurance
     if (adj.maxQ !== undefined) nQ = Math.min(nQ, adj.maxQ);
+    // option : le seuil se fait dans la sortie longue (semaines normales, hors sortie longue à allure course).
+    // Elle compte alors comme une des séances dures de la semaine.
+    const lqOn = hasLong && n >= 2 && profile.longQ && monday > profile.longQ && !ex.has('seuil') && !adj.noVma && !adj.maxQ
+      && (info.phase === 'dev' || info.phase === 'spec') && !info.recovery && !info.taper && !(c0 => c0.lrp && info.phase === 'spec' && info.idx % 2 === 0)(DIST[p.D]);
+    // jours fixes d'abord (club) ; un jour fixe de seuil suffit, et la sortie longue doit pouvoir loger 15 min de seuil
+    const lkEst = dist.long * lv * f;
+    const gapL = d => Math.min(Math.abs(d - longDay), 7 - Math.abs(d - longDay));
+    const longHard = lqOn && nQ > Math.min(qPins.length, nQ) && !qPins.slice(0, nQ).some(d => prefOf(profile, d) === 'seuil' || gapL(d) < 2)
+      && lkEst >= Math.max(8, 15 * 60 / p.T / 0.45)
+      && (nQ === 1 || rot.flat().some(k => okKey(k) && FAM[k] !== 'seuil')); // sinon deux séances de seuil dans la semaine
+    if (longHard) nQ -= 1;
     const cands = days.filter(d => (!hasLong || d !== longDay) && !pins.includes(d));
     const usedPins = qPins.slice(0, nQ);
-    const qDays = [...usedPins, ...pickHardDays(cands, [...(hasLong ? [longDay] : []), ...usedPins], nQ - usedPins.length, usedPins).sort((a, b) => a - b)];
+    const qDays = [...usedPins, ...pickHardDays(cands, [...(hasLong ? [longDay] : []), ...usedPins], nQ - usedPins.length, [...usedPins, ...(longHard ? [longDay] : [])], turn).sort((a, b) => a - b)];
     nQ = qDays.length;
     const scale = (info.recovery ? 0.7 : info.taper ? [1, 0.6, 0.75, 0.85][info.taper] : 1) * (adj.scale || 1);
     // les séances dures se dosent sur le volume réel de la semaine (distances choisies), pas seulement sur la référence
@@ -858,6 +937,7 @@ const Engine = (() => {
     const fl = info.taper ? [1, 0.6, 0.8, 0.9][info.taper] * (adj.mult || 1) : f; // dernière sortie longue : nettement raccourcie
     const longKm = hasLong ? Math.max(4, Math.min(dist.long * lv, c.longMax * 1.1, 180 * 60 / ((p.eFast + p.eSlow) / 2)) * fl) : 0;
     const qMax = Math.min(Math.max(longKm, chillKm * 1.3, 7) * 1.1, 100 * 60 / ((p.eSlow + p.pR) / 2));
+    if (longHard) { const ok0 = okKey, ok1 = k => ok0(k) && FAM[k] !== 'seuil'; if (rot.flat().some(ok1)) okKey = ok1; }
     const allKeys = [...new Set(rot.flat())].filter(okKey);
     const fit = (key, sc) => {
       let q = W[key](Vq, p, sc);
@@ -871,7 +951,7 @@ const Engine = (() => {
     const qs = [], keys = [];
     const pickQ = (i, sc) => {
       // une seule séance : alterne d'une semaine à l'autre entre les deux familles
-      const fam = nQ === 1 ? rot[((info.idx % rot.length) + rot.length) % rot.length] : rot[i];
+      const fam = longHard ? rot[0] : nQ === 1 ? rot[((info.idx % rot.length) + rot.length) % rot.length] : rot[i];
       // familles exclues retirées ; si toute la famille l'est, on pioche dans l'autre
       let list = fam.filter(okKey);
       if (!list.length) list = allKeys;
@@ -885,8 +965,13 @@ const Engine = (() => {
     };
     // sortie de la phase de reprise : la deuxième séance dure arrive en douceur la première semaine
     const prevInfo = weekInfo(profile, addDays(monday, -7));
-    const ease = i => i === 1 && prevInfo.phase === 'reprise' && info.phase !== 'reprise' ? 0.7 : 1;
+    const ease = i => i === 1 && (prevInfo.phase === 'reprise' || info.phase === 'reprise') && (info.phase !== 'reprise' || v2) ? (info.phase === 'reprise' ? 0.75 : 0.7) : 1;
+    // minutes de seuil dans la sortie longue (même dosage qu'un tempo), en blocs une semaine sur deux
+    let thr = longHard ? { min: Math.max(15, Math.round(clamp(Vq * 0.6, 15, 30) * scale / 5) * 5), blocks: info.idx % 2 === 0 } : null;
+    const longWork = () => thr ? thr.min * 60 / p.T : 0;
     for (let i = 0; i < nQ; i++) { const [k, q] = pickQ(i, scale * ease(i)); keys[i] = k; qs[i] = q; }
+    // deux séances dures sans jour fixe : leur ordre dans la semaine s'inverse une semaine sur deux
+    if (v2 && nQ === 2 && !usedPins.length && info.idx % 2) { keys.reverse(); qs.reverse(); }
     for (let j = 0; j < Math.min(usedPins.length, nQ); j++) {
       const F = PREF_FAM[prefOf(profile, qDays[j])];
       if (!F || (keys[j] && F.includes(FAM[keys[j]]))) continue;
@@ -900,12 +985,17 @@ const Engine = (() => {
     // intensité : au plus 25 % du volume de la semaine en travail rapide (principe 80/20, adapté aux petits volumes)
     const volOf = () => longKm + chillKm * Math.max(0, n - nQ - (hasLong ? 1 : 0)) + qs.reduce((a, q) => a + q.km, 0);
     for (const k of [0.85, 0.7, 0.55, 0.4]) {
-      const work = qs.reduce((a, q) => a + workKm(q), 0), vol = volOf();
+      const work = qs.reduce((a, q) => a + workKm(q), 0) + longWork(), vol = volOf();
       if (vol < 15 || work <= vol * 0.25) break;
       for (let i = 0; i < nQ; i++) qs[i] = fit(keys[i], scale * k * ease(i));
     }
     // toujours trop d'intensité pour le volume (petit volume, deux séances au minimum) : une seule séance dure
-    if (nQ > 1 && volOf() >= 15 && qs.reduce((a, q) => a + workKm(q), 0) > volOf() * 0.26) { qs.pop(); keys.pop(); qDays.pop(); nQ = qs.length; }
+    // (à 3 sorties par semaine, deux vraies séances : on tolère un peu plus d'intensité avant d'en retirer une)
+    if ((nQ > 1 || (nQ && longHard)) && volOf() >= 15 && qs.reduce((a, q) => a + workKm(q), 0) + longWork() > volOf() * (v2 && n <= 3 ? 0.3 : 0.26)) {
+      // on retire une séance hors jour fixe ; s'il n'y en a pas, la sortie longue redevient classique
+      const i = qDays.map((d, j) => j).filter(j => !usedPins.includes(qDays[j])).pop();
+      if (i !== undefined) { qs.splice(i, 1); keys.splice(i, 1); qDays.splice(i, 1); nQ = qs.length; } else thr = null;
+    }
     // test de forme toutes les 6 semaines (semaines 5, 11, 17…), et dès la semaine 2 si aucun chrono ne cale la forme,
     // hors semaine allégée, affûtage et fin de préparation
     if (nQ && (info.idx % 6 === 4 || (adj.calib && info.idx === 1)) && !info.recovery && !info.taper && (info.toRace === null || info.toRace > 2) && !adj.noVma && !adj.noTest) {
@@ -940,14 +1030,14 @@ const Engine = (() => {
     // contrôle final de l'intensité, sur les distances définitives (le test de forme reste tel quel)
     const finalVol = () => (hasLong ? lk : 0) + ck * easyDays.length + qs.reduce((a, q) => a + q.km, 0);
     for (const k of [0.85, 0.7, 0.55, 0.4]) {
-      const work = qs.reduce((a, q) => a + workKm(q), 0), vol = finalVol();
+      const work = qs.reduce((a, q) => a + workKm(q), 0) + longWork(), vol = finalVol();
       if (vol < 20 || work <= vol * 0.25) break;
       const next = qs.map((q0, i) => { if (q0.test || !keys[i]) return q0; const q = fit(keys[i], scale * k * ease(i)); return q.km < q0.km || workKm(q) < workKm(q0) ? q : q0; });
       const nv = (hasLong ? lk : 0) + ck * easyDays.length + next.reduce((a, q) => a + q.km, 0);
       if (hasLong && !dist.set && lk / nv > 0.55) break; // sans réduire au point que la sortie longue pèse plus de la moitié de la semaine
       next.forEach((q, i) => { qs[i] = q; });
     }
-    if (hasLong) put(longDay, longRun(lk, p, block));
+    if (hasLong) put(longDay, longRun(lk, p, block, thr));
     qDays.forEach((d, i) => put(d, usedPins.includes(d) ? { ...qs[i], pinned: true,
       steps: ['Ton jour fixe : si la séance prévue sur place (club, groupe) est différente, fais-la. Elle comptera comme faite.', ...qs[i].steps] } : qs[i]));
     const mix = chillMix(easyDays.length, info.idx);
@@ -1033,7 +1123,7 @@ const Engine = (() => {
     const moves = profile.moves || {};
     const hardOn = d => sessions.some(o => o.date === d && o.hard && !o.skipped);
     for (const s of sessions) {
-      if (!s.hard || s.type === 'race' || (st[s.id].status !== 'missed' && !moves[s.id])) continue;
+      if (!s.hard || s.type === 'race' || s.type === 'long' || (st[s.id].status !== 'missed' && !moves[s.id])) continue; // sortie longue avec seuil : pas reportée
       let slot = moves[s.id] ? sessions.find(o => o.id === moves[s.id] && !o.moved) : null;
       if (!slot && !moves[s.id] && week.phase !== 'race') {
         slot = sessions.find(o => o.type === 'easy' && !o.moved && o.date > s.date
@@ -1053,8 +1143,8 @@ const Engine = (() => {
       const nx = sessions.find(s => s.hard && s.type !== 'race' && !s.skipped && s.date >= today && s.date <= addDays(today, 3) && st[s.id].status !== 'done' && st[s.id].status !== 'claimed');
       if (nx) {
         const old = nx.title;
-        Object.assign(nx, easy(nx.km * 0.8, week.paces), { note: 'Allégée : tes 7 derniers jours sont bien au-dessus de ta charge habituelle.' });
-        notes.push(`Charge en forte hausse (${Math.round(acute)} km en 7 jours, contre ${Math.round(chronic)} d'habitude) : « ${old} » devient une sortie chill.`);
+        Object.assign(nx, nx.type === 'long' ? { ...longRun(nx.km * 0.85, week.paces), longQ: false } : easy(nx.km * 0.8, week.paces), { note: 'Allégée : tes 7 derniers jours sont bien au-dessus de ta charge habituelle.' });
+        notes.push(`Charge en forte hausse (${Math.round(acute)} km en 7 jours, contre ${Math.round(chronic)} d'habitude) : « ${old} » ${nx.type === 'long' ? 'devient une sortie longue classique' : 'devient une sortie chill'}.`);
       }
     }
     return { sessions, st, notes, newMoves };
@@ -2307,6 +2397,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
         <label class="field"><span class="lbl">Séances par semaine</span><select id="sessions" name="sessions">${[2, 3, 4, 5, 6, 7].map(k => `<option value="${k}" ${k === nSel ? 'selected' : ''}>${k} séances</option>`).join('')}</select><small>Au plus le nombre de jours cochés. Les séances sont espacées au mieux ; 4 ou 5 pour viser un chrono ambitieux.</small></label>
         ${distFields(E.distances(p, 50), (p.exclude || []).includes('long'))}
         <label class="field"><span class="lbl">Jour de la sortie longue</span><select id="longDay" name="longDay">${E.DAYS.map((d, i) => `<option value="${i}" ${i === p.longDay ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
+        <label class="checkline"><input type="checkbox" name="longQ" value="1" ${p.longQ ? 'checked' : ''}><span><b>Du seuil dans la sortie longue</b><small>Ton travail au seuil se fait au milieu de la sortie longue (par exemple 2 × 10 min, ou 20 min de tempo) au lieu d'une séance de seuil à part. Pas pendant la reprise, les semaines allégées ni l'affûtage. Commence la semaine prochaine.</small></span></label>
         <details class="field prefs" ${Object.keys(p.prefDays || {}).length ? 'open' : ''}><summary class="lbl">Jours fixes (facultatif)</summary>
           <small>Un type de séance qui revient toujours le même jour, par exemple l'entraînement de ton club. Le programme y place une séance de ce type, et ce que tu y fais compte comme fait.</small>
           <div class="prefgrid">${E.DAYS.map((d, i) => `<label for="pref${i}">${d}</label><select id="pref${i}" name="pref${i}"><option value="">Pas de jour fixe</option>${E.PREFS.map(([k, l]) => `<option value="${k}" ${(p.prefDays || {})[i] === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`).join('')}</div>
@@ -2346,8 +2437,11 @@ if (typeof module !== 'undefined') module.exports = Sync;
     if (f.has('longKm') && !(longKm >= 5 && longKm <= 45)) { toast('Sortie longue : entre 5 et 45 km.'); return null; }
     const old = S.profile || {};
     const distChanged = chillKm !== old.chillKm || longKm !== old.longKm;
+    // option sortie longue avec seuil : date d'activation (s'applique aux semaines qui commencent après)
+    const longQ = f.get('longQ') === '1' ? (old.longQ || E.mondayOf(today())) : null;
     return Object.assign({}, old, {
-      exclude, chillKm, longKm, ...(distChanged ? { distSet: today() } : {}),
+      exclude, chillKm, longKm, ...(distChanged ? { distSet: today() } : {}), longQ,
+      v2From: old.v2From || (old.start ? E.addDays(E.mondayOf(today()), 7) : E.mondayOf(today())),
       distance,
       start: old.start || E.mondayOf(today()), runDays, sessions, prefDays, longDay, baseKm: f.get('baseKm') !== '' && f.get('baseKm') != null && +f.get('baseKm') >= 0 ? +f.get('baseKm') : (old.baseKm ?? 15), created: old.created || old.start || today(),
       refDist, refTime, refDate: refTime ? (f.get('refDate') || today()) : null,
@@ -2371,7 +2465,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
         <tr><td>Séances</td><td>${E.nSess(p)} par semaine</td></tr>
         ${Object.keys(p.prefDays || {}).length ? `<tr><td>Jours fixes</td><td>${Object.entries(p.prefDays).map(([d, t]) => `${E.DAYS[d]} : ${(E.PREFS.find(x => x[0] === t) || [, t])[1].toLowerCase()}`).join('<br>')}</td></tr>` : ''}
         <tr><td>Sortie chill</td><td>environ ${km(E.distances(p, current().week.vdot).chill)} km (repère)</td></tr>
-        <tr><td>Sortie longue</td><td>${(p.exclude || []).includes('long') ? 'Exclue' : `environ ${km(E.distances(p, current().week.vdot).long)} km (repère), le ${E.DAYS[p.longDay].toLowerCase()}`}</td></tr>
+        <tr><td>Sortie longue</td><td>${(p.exclude || []).includes('long') ? 'Exclue' : `environ ${km(E.distances(p, current().week.vdot).long)} km (repère), le ${E.DAYS[p.longDay].toLowerCase()}${p.longQ && !(p.exclude || []).includes('seuil') ? ', avec du seuil' : ''}`}</td></tr>
         ${E.EXCLUDABLE.some(x => (p.exclude || []).includes(x[0])) ? `<tr><td>Séances exclues</td><td>${E.EXCLUDABLE.filter(x => p.exclude.includes(x[0])).map(x => x[1]).join(', ')}</td></tr>` : ''}
         <tr><td>Course</td><td>${p.raceDate ? `${esc(p.raceName || LBL())}, ${fdate(p.raceDate, { day: 'numeric', month: 'long' })}` : 'Pas encore choisie'}</td></tr>
         ${p.goalTime ? `<tr><td>Objectif</td><td>${E.fmtTime(p.goalTime)}</td></tr>` : ''}
@@ -2563,6 +2657,9 @@ if (typeof module !== 'undefined') module.exports = Sync;
   }
 
   function render() {
+    // programmes existants : la version 2 du moteur (jours et séances qui varient) s'applique à partir de la semaine
+    // suivante, pour ne pas changer la semaine en cours ni réécrire l'historique
+    if (S && S.profile && !S.profile.v2From) { S.profile.v2From = E.addDays(E.mondayOf(today()), 7); save(); }
     const kept = snapForm();
     renderView();
     restoreForm(kept);

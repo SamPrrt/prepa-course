@@ -60,6 +60,10 @@ function profile(seed, opts = {}) {
     const k = r2() < 0.75 ? 1 : 2;
     for (let i = 0; i < k; i++) p.prefDays[pick(r2, r2() < 0.9 ? runDays : all)] = pick(r2, types);
   }
+  // version 2 du moteur (sauf SIM_V1=1) ; option sortie longue avec seuil pour un profil sur trois
+  if (!process.env.SIM_V1) p.v2From = '2000-01-01';
+  const r3 = rng(seed * 31 + 5);
+  if (opts.longQ !== undefined ? opts.longQ : r3() < 0.33) p.longQ = '2000-01-01';
   p._vdot = vdot;
   return p;
 }
