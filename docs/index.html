@@ -549,7 +549,11 @@ const Engine = (() => {
   // ---------- structure d'une semaine ----------
   function weekInfo(profile, monday) {
     const idx = Math.floor(diffDays(profile.start, monday) / 7);
-    let phase = idx < 3 ? 'reprise' : 'dev', toRace = null;
+    // reprise : 3 semaines pour qui débute ; plus courte pour un coureur déjà entraîné (version 2, voir v2From)
+    const v2 = !!profile.v2From && monday >= profile.v2From, base = profile.baseKm ?? 15;
+    const lvl = profile.refTime && profile.refDist ? vdotFrom(profile.refDist * 1000, profile.refTime) : 40;
+    const R = !v2 ? 3 : lvl >= 45 && base >= 15 ? 1 : lvl >= 36 && base >= 10 ? 2 : 3;
+    let phase = idx < R ? 'reprise' : 'dev', toRace = null;
     if (profile.raceDate && profile.raceDate >= monday) {
       toRace = Math.floor(diffDays(monday, mondayOf(profile.raceDate)) / 7); // 0 = semaine de course
       if (toRace === 0) phase = 'race';
@@ -780,7 +784,10 @@ const Engine = (() => {
         for (let i = 0; i < chosen.length; i++) for (let j = i + 1; j < chosen.length; j++) if (gap(chosen[i], chosen[j]) < 2) return;
         for (const a of chosen) for (const b of hardFixed) if (gap(a, b) < 2) return;
         const all = [...fixed, ...chosen]; let mn = 7, sum = 0;
-        for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) { const g = gap(all[i], all[j]); mn = Math.min(mn, g); sum += g; }
+        for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+          if (turn !== null && j < fixed.length) continue; // v2 : l'écart entre deux jours imposés (jour fixe, sortie longue) ne se choisit pas
+          const g = gap(all[i], all[j]); mn = Math.min(mn, g); sum += g;
+        }
         all0.push({ c: chosen.slice(), mn, sum });
         if (mn * 100 + sum > bestScore) { bestScore = mn * 100 + sum; best = chosen.slice(); }
         return;
@@ -903,10 +910,11 @@ const Engine = (() => {
       let best = 0;
       const rec = (start, ch) => {
         if (ch.length === k) {
-          let g = 7;
+          // d'abord l'écart entre séances dures, puis l'écart avec la sortie longue (pas de séance dure la veille si on peut l'éviter)
+          let g = 7, gl = 7;
           const all = [...hp, ...ch];
-          for (let i = 0; i < all.length; i++) { if (L !== null) g = Math.min(g, gap7(all[i], L) + 1); for (let j = i + 1; j < all.length; j++) g = Math.min(g, gap7(all[i], all[j])); }
-          best = Math.max(best, Math.min(g, 2)); return;
+          for (let i = 0; i < all.length; i++) { if (L !== null && ch.includes(all[i])) gl = Math.min(gl, gap7(all[i], L)); for (let j = i + 1; j < all.length; j++) g = Math.min(g, gap7(all[i], all[j])); }
+          best = Math.max(best, Math.min(g, 2) * 3 + Math.min(gl, 2)); return;
         }
         for (let i = start; i < c.length; i++) rec(i + 1, [...ch, c[i]]);
       };
@@ -924,7 +932,8 @@ const Engine = (() => {
     const rk = p.D === 5 && p.hasGoal ? '5g' : p.D, add = v2 && (ROT_ADD[rk] || {})[info.phase];
     const rot = ROT[rk][info.phase].map((fam, i) => add ? [...fam, ...(add[i] || [])] : fam);
     const beginner = v2 ? p.vdot < 33 || (profile.baseKm ?? 15) < 10 : p.vdot < 40;
-    let nQ = !rot.flat().some(okKey) ? 0 : info.recovery || info.taper === 1 ? 1 : info.phase === 'reprise' ? (v2 && n >= 3 && !beginner ? 2 : 1) : (n >= 3 ? 2 : 1);
+    // semaine allégée : volume réduit, mais deux vraies séances (plus courtes) dès 4 sorties pour un coureur confirmé
+    let nQ = !rot.flat().some(okKey) ? 0 : info.recovery ? (v2 && n >= 4 && !beginner ? 2 : 1) : info.taper === 1 ? 1 : info.phase === 'reprise' ? (v2 && n >= 3 && !beginner ? 2 : 1) : (n >= 3 ? 2 : 1);
     if (n === 1 && hasLong) nQ = 0;
     if (n <= 3 && beginner) nQ = Math.min(nQ, 1); // débutant sur 3 jours : une seule séance dure, le reste en endurance
     const q3 = want3 && nQ === 2 && n >= 4;
@@ -2728,6 +2737,8 @@ if (typeof module !== 'undefined') module.exports = Sync;
     // programmes existants : la version 2 du moteur (jours et séances qui varient) s'applique à partir de la semaine
     // suivante, pour ne pas changer la semaine en cours ni réécrire l'historique
     if (S && S.profile && !S.profile.v2From) { S.profile.v2From = E.addDays(E.mondayOf(today()), 7); save(); }
+    // profil tout juste créé (dans la semaine précédant v2From) : pas d'historique à préserver, la version 2 s'applique dès le début
+    if (S && S.profile && S.profile.v2From && S.profile.created && S.profile.v2From > S.profile.start && S.profile.created >= E.addDays(S.profile.v2From, -7)) { S.profile.v2From = S.profile.start; save(); }
     if (S && S.profile && (S.profile.exclude || []).length) { S.profile.exclude = []; save(); } // « Séances que tu ne veux pas faire » retiré
     if (S && S.profile && 'longQ' in S.profile) { delete S.profile.longQ; save(); } // ancienne option « seuil dans la sortie longue », retirée
     const kept = snapForm();

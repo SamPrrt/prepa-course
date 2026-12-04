@@ -1050,6 +1050,8 @@
     // programmes existants : la version 2 du moteur (jours et séances qui varient) s'applique à partir de la semaine
     // suivante, pour ne pas changer la semaine en cours ni réécrire l'historique
     if (S && S.profile && !S.profile.v2From) { S.profile.v2From = E.addDays(E.mondayOf(today()), 7); save(); }
+    // profil tout juste créé (dans la semaine précédant v2From) : pas d'historique à préserver, la version 2 s'applique dès le début
+    if (S && S.profile && S.profile.v2From && S.profile.created && S.profile.v2From > S.profile.start && S.profile.created >= E.addDays(S.profile.v2From, -7)) { S.profile.v2From = S.profile.start; save(); }
     if (S && S.profile && (S.profile.exclude || []).length) { S.profile.exclude = []; save(); } // « Séances que tu ne veux pas faire » retiré
     if (S && S.profile && 'longQ' in S.profile) { delete S.profile.longQ; save(); } // ancienne option « seuil dans la sortie longue », retirée
     const kept = snapForm();
