@@ -100,7 +100,7 @@ const Engine = (() => {
       cands.push(v - 0.15 * age);
       if (r.q) qs.push(r.q - 0.15 * age); // fractions rapides d'une séance (fichier de circuits)
       const vel = r.distance / (r.time / 60);
-      if (age <= 6 && !r.reps && !['vma', 'seuil', 'allure', 'race'].includes(r.kind)) recent.push((-4.6 + 0.182258 * vel + 0.000104 * vel * vel) / 0.75);
+      if (age <= 6 && !r.reps && !r.tempo && !['vma', 'seuil', 'allure', 'race'].includes(r.kind)) recent.push((-4.6 + 0.182258 * vel + 0.000104 * vel * vel) / 0.75);
     }
     recent.sort((x, y) => x - y);
     // au moins 3 sorties faciles récentes, pour qu'une séance soutenue isolée ne gonfle pas la forme
@@ -584,7 +584,7 @@ const Engine = (() => {
     if (n === 1 && hasLong) nQ = 0;
     if (n <= 3 && beginner) nQ = Math.min(nQ, 1); // débutant sur 3 jours : une seule séance dure, le reste en endurance
     if (adj.maxQ !== undefined) nQ = Math.min(nQ, adj.maxQ);
-    // option : le seuil se fait dans la sortie longue (semaines normales, hors sortie longue à allure course).
+    // seuil dans la sortie longue (profile.longQ) : plus proposé dans l'appli, gardé pour des variantes de sortie longue.
     // Elle compte alors comme une des séances dures de la semaine.
     const lqOn = hasLong && n >= 2 && profile.longQ && monday > profile.longQ && !ex.has('seuil') && !adj.noVma && !adj.maxQ
       && (info.phase === 'dev' || info.phase === 'spec') && !info.recovery && !info.taper && !(c0 => c0.lrp && info.phase === 'spec' && info.idx % 2 === 0)(DIST[p.D]);
@@ -821,6 +821,7 @@ const Engine = (() => {
   }
 
   const repsLabel = r => r.list && r.list.length ? `${r.list.join('/')} m` : `${r.n} × ${r.m} m`;
+  const tempoLabel = t => `${String(t.km).replace('.', ',')} km à ${fp(t.pace)} /km${t.n > 1 ? ` en ${t.n} blocs` : ''}`;
   /* Avis sur une séance réalisée. */
   function verdict(s, runs) {
     const dist = runs.reduce((a, r) => a + r.distance, 0), time = runs.reduce((a, r) => a + r.time, 0);
@@ -842,6 +843,12 @@ const Engine = (() => {
     const ratio = km / s.km;
     const rp0 = runs.find(r => r.reps);
     if (s.type === 'race') out.text = `Course bouclée en ${fmtTime(time)}. Bravo !`;
+    else if (!s.hard && ratio >= 0.75 && (runs.some(r => r.tempo) || (s.type === 'long' && rp0))) {
+      // partie rapide (seuil, tempo, blocs) dans une sortie facile ou une sortie longue : on la reconnaît, sans la reprocher
+      const what = rp0 ? `${repsLabel(rp0.reps)} à ${fp(rp0.reps.pace)} /km` : tempoLabel(runs.find(r => r.tempo).tempo);
+      out.text = `${s.type === 'long' ? 'Sortie longue' : 'Sortie'} avec une partie rapide : ${what}. Elle compte comme une séance dure.`;
+      if (ratio > 1.3) { out.tone = 'warn'; out.text += ` Plus long que prévu (${km.toFixed(1)} km au lieu de ${s.km}).`; }
+    }
     else if (!s.hard && rp0) { out.tone = 'warn'; out.text = `Tu as fait du fractionné (${repsLabel(rp0.reps)} à ${fp(rp0.reps.pace)} /km) à la place d'une sortie facile. Le programme le compte comme une séance dure : garde la prochaine bien facile.`; }
     else if (ratio < 0.75) { out.tone = 'warn'; out.text = `Plus court que prévu (${km.toFixed(1)} km au lieu de ${s.km}).`; }
     else if (ratio > 1.3) { out.tone = 'warn'; out.text = `Plus long que prévu (${km.toFixed(1)} km au lieu de ${s.km}). Attention à ne pas trop en faire.`; }
@@ -855,6 +862,7 @@ const Engine = (() => {
       out.text = `Fractionné repéré : ${repsLabel(rp)} à ${fp(rp.pace)} /km en moyenne` + (gap < -8 ? ', plus vite que prévu. Garde de la marge pour la suite.' : gap > 10 ? ', un peu en dessous de l\'allure prévue.' : ', dans l\'allure prévue.');
       if (gap < -8 || gap > 10) out.tone = 'warn';
     }
+    else if (s.hard && runs.some(r => r.tempo)) out.text = `Partie rapide repérée : ${tempoLabel(runs.find(r => r.tempo).tempo)}.`;
     else if ((s.type === 'easy' || s.type === 'long') && pace < s.pace[0] - 12) { out.tone = 'warn'; out.text = `Trop rapide pour une sortie facile (${fp(pace)} /km). Ralentis : c'est là que se construit l'endurance.`; }
     return out;
   }
@@ -996,7 +1004,7 @@ const Engine = (() => {
     return { p, expected, target, weeks, byRace: !!(profile.raceDate && profile.raceDate > today), expectedTime: predictTime(expected, D * 1000) };
   }
 
-  return { DIST, EXCLUDABLE, DISTANCES, cfg, distOf, DAYS, PHASES, iso, parse, addDays, dow, mondayOf, diffDays, vdotFrom, predictTime, pacesFor, fp, fmtTime,
+  return { tempoLabel, DIST, EXCLUDABLE, DISTANCES, cfg, distOf, DAYS, PHASES, iso, parse, addDays, dow, mondayOf, diffDays, vdotFrom, predictTime, pacesFor, fp, fmtTime,
     kmBetween, weekKm, formAt, planRef, workKm, weekInfo, planWeek, track, verdict, preview, sumKm, capFor, regularity, chance, goalPeak, volumeInfo, suggestions, distances, nSess, PREFS, prefOf, goalProgress, lastTest, projectVdot, formTest, SPORTS, inPause, swapKm };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

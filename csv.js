@@ -125,8 +125,29 @@ const GarminCSV = (() => {
     return {
       distance: Math.round(km * 1000), time: Math.round(t), hr: hr && hr > 40 && hr < 230 ? Math.round(hr) : null,
       ...(sum ? readExtras(sum, ix) : {}), ...(total && total > t + 5 ? { elapsed: Math.round(total) } : {}),
-      laps: L, ...reps(laps),
+      laps: L, ...(reps(laps).reps ? reps(laps) : tempo(laps)),
     };
+  }
+
+  /* Repère une partie rapide continue (seuil, tempo, fin rapide) dans une sortie sans fractionné :
+     des tours consécutifs nettement plus rapides que l'allure habituelle de la sortie, 2 km et 8 min au moins en tout. */
+  function tempo(laps) {
+    const ok = laps.filter(l => l.km >= 0.3);
+    if (ok.length < 4) return {};
+    const pace = l => l.t / l.km;
+    const med = ok.map(pace).sort((a, b) => a - b)[Math.floor(ok.length / 2)];
+    const blocks = []; let cur = null;
+    for (const l of laps) {
+      if (l.km >= 0.3 && pace(l) <= med * 0.92) { cur = cur || { km: 0, t: 0 }; cur.km += l.km; cur.t += l.t; }
+      else if (l.km >= 0.3) { if (cur) blocks.push(cur); cur = null; }
+    }
+    if (cur) blocks.push(cur);
+    const fast = blocks.filter(b => b.km >= 0.8);
+    const km = fast.reduce((a, b) => a + b.km, 0), t = fast.reduce((a, b) => a + b.t, 0);
+    const total = laps.reduce((a, l) => a + l.km, 0);
+    // toute la sortie rapide : ce n'est pas une partie rapide, c'est une sortie soutenue
+    if (km < 2 || t < 480 || km > total * 0.7) return {};
+    return { tempo: { km: Math.round(km * 10) / 10, pace: Math.round(t / km), n: fast.length } };
   }
 
   /* Repère les répétitions rapides d'une séance de fractionné et en déduit un indice de forme.
@@ -196,6 +217,6 @@ const GarminCSV = (() => {
   }
   /* « 6 × 1000 m » ou « 800/1000/1200/1200/1000/800 m » */
   const repsLabel = r => r.list && r.list.length ? `${r.list.join('/')} m` : `${r.n} × ${r.m} m`;
-  return { parse, rows, num, dur, date, reps, repsLabel };
+  return { parse, rows, num, dur, date, reps, tempo, repsLabel };
 })();
 if (typeof module !== 'undefined') module.exports = GarminCSV;

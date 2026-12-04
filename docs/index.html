@@ -430,7 +430,7 @@ const Engine = (() => {
       cands.push(v - 0.15 * age);
       if (r.q) qs.push(r.q - 0.15 * age); // fractions rapides d'une séance (fichier de circuits)
       const vel = r.distance / (r.time / 60);
-      if (age <= 6 && !r.reps && !['vma', 'seuil', 'allure', 'race'].includes(r.kind)) recent.push((-4.6 + 0.182258 * vel + 0.000104 * vel * vel) / 0.75);
+      if (age <= 6 && !r.reps && !r.tempo && !['vma', 'seuil', 'allure', 'race'].includes(r.kind)) recent.push((-4.6 + 0.182258 * vel + 0.000104 * vel * vel) / 0.75);
     }
     recent.sort((x, y) => x - y);
     // au moins 3 sorties faciles récentes, pour qu'une séance soutenue isolée ne gonfle pas la forme
@@ -914,7 +914,7 @@ const Engine = (() => {
     if (n === 1 && hasLong) nQ = 0;
     if (n <= 3 && beginner) nQ = Math.min(nQ, 1); // débutant sur 3 jours : une seule séance dure, le reste en endurance
     if (adj.maxQ !== undefined) nQ = Math.min(nQ, adj.maxQ);
-    // option : le seuil se fait dans la sortie longue (semaines normales, hors sortie longue à allure course).
+    // seuil dans la sortie longue (profile.longQ) : plus proposé dans l'appli, gardé pour des variantes de sortie longue.
     // Elle compte alors comme une des séances dures de la semaine.
     const lqOn = hasLong && n >= 2 && profile.longQ && monday > profile.longQ && !ex.has('seuil') && !adj.noVma && !adj.maxQ
       && (info.phase === 'dev' || info.phase === 'spec') && !info.recovery && !info.taper && !(c0 => c0.lrp && info.phase === 'spec' && info.idx % 2 === 0)(DIST[p.D]);
@@ -1151,6 +1151,7 @@ const Engine = (() => {
   }
 
   const repsLabel = r => r.list && r.list.length ? `${r.list.join('/')} m` : `${r.n} × ${r.m} m`;
+  const tempoLabel = t => `${String(t.km).replace('.', ',')} km à ${fp(t.pace)} /km${t.n > 1 ? ` en ${t.n} blocs` : ''}`;
   /* Avis sur une séance réalisée. */
   function verdict(s, runs) {
     const dist = runs.reduce((a, r) => a + r.distance, 0), time = runs.reduce((a, r) => a + r.time, 0);
@@ -1172,6 +1173,12 @@ const Engine = (() => {
     const ratio = km / s.km;
     const rp0 = runs.find(r => r.reps);
     if (s.type === 'race') out.text = `Course bouclée en ${fmtTime(time)}. Bravo !`;
+    else if (!s.hard && ratio >= 0.75 && (runs.some(r => r.tempo) || (s.type === 'long' && rp0))) {
+      // partie rapide (seuil, tempo, blocs) dans une sortie facile ou une sortie longue : on la reconnaît, sans la reprocher
+      const what = rp0 ? `${repsLabel(rp0.reps)} à ${fp(rp0.reps.pace)} /km` : tempoLabel(runs.find(r => r.tempo).tempo);
+      out.text = `${s.type === 'long' ? 'Sortie longue' : 'Sortie'} avec une partie rapide : ${what}. Elle compte comme une séance dure.`;
+      if (ratio > 1.3) { out.tone = 'warn'; out.text += ` Plus long que prévu (${km.toFixed(1)} km au lieu de ${s.km}).`; }
+    }
     else if (!s.hard && rp0) { out.tone = 'warn'; out.text = `Tu as fait du fractionné (${repsLabel(rp0.reps)} à ${fp(rp0.reps.pace)} /km) à la place d'une sortie facile. Le programme le compte comme une séance dure : garde la prochaine bien facile.`; }
     else if (ratio < 0.75) { out.tone = 'warn'; out.text = `Plus court que prévu (${km.toFixed(1)} km au lieu de ${s.km}).`; }
     else if (ratio > 1.3) { out.tone = 'warn'; out.text = `Plus long que prévu (${km.toFixed(1)} km au lieu de ${s.km}). Attention à ne pas trop en faire.`; }
@@ -1185,6 +1192,7 @@ const Engine = (() => {
       out.text = `Fractionné repéré : ${repsLabel(rp)} à ${fp(rp.pace)} /km en moyenne` + (gap < -8 ? ', plus vite que prévu. Garde de la marge pour la suite.' : gap > 10 ? ', un peu en dessous de l\'allure prévue.' : ', dans l\'allure prévue.');
       if (gap < -8 || gap > 10) out.tone = 'warn';
     }
+    else if (s.hard && runs.some(r => r.tempo)) out.text = `Partie rapide repérée : ${tempoLabel(runs.find(r => r.tempo).tempo)}.`;
     else if ((s.type === 'easy' || s.type === 'long') && pace < s.pace[0] - 12) { out.tone = 'warn'; out.text = `Trop rapide pour une sortie facile (${fp(pace)} /km). Ralentis : c'est là que se construit l'endurance.`; }
     return out;
   }
@@ -1326,7 +1334,7 @@ const Engine = (() => {
     return { p, expected, target, weeks, byRace: !!(profile.raceDate && profile.raceDate > today), expectedTime: predictTime(expected, D * 1000) };
   }
 
-  return { DIST, EXCLUDABLE, DISTANCES, cfg, distOf, DAYS, PHASES, iso, parse, addDays, dow, mondayOf, diffDays, vdotFrom, predictTime, pacesFor, fp, fmtTime,
+  return { tempoLabel, DIST, EXCLUDABLE, DISTANCES, cfg, distOf, DAYS, PHASES, iso, parse, addDays, dow, mondayOf, diffDays, vdotFrom, predictTime, pacesFor, fp, fmtTime,
     kmBetween, weekKm, formAt, planRef, workKm, weekInfo, planWeek, track, verdict, preview, sumKm, capFor, regularity, chance, goalPeak, volumeInfo, suggestions, distances, nSess, PREFS, prefOf, goalProgress, lastTest, projectVdot, formTest, SPORTS, inPause, swapKm };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;
@@ -1458,8 +1466,29 @@ const GarminCSV = (() => {
     return {
       distance: Math.round(km * 1000), time: Math.round(t), hr: hr && hr > 40 && hr < 230 ? Math.round(hr) : null,
       ...(sum ? readExtras(sum, ix) : {}), ...(total && total > t + 5 ? { elapsed: Math.round(total) } : {}),
-      laps: L, ...reps(laps),
+      laps: L, ...(reps(laps).reps ? reps(laps) : tempo(laps)),
     };
+  }
+
+  /* Repère une partie rapide continue (seuil, tempo, fin rapide) dans une sortie sans fractionné :
+     des tours consécutifs nettement plus rapides que l'allure habituelle de la sortie, 2 km et 8 min au moins en tout. */
+  function tempo(laps) {
+    const ok = laps.filter(l => l.km >= 0.3);
+    if (ok.length < 4) return {};
+    const pace = l => l.t / l.km;
+    const med = ok.map(pace).sort((a, b) => a - b)[Math.floor(ok.length / 2)];
+    const blocks = []; let cur = null;
+    for (const l of laps) {
+      if (l.km >= 0.3 && pace(l) <= med * 0.92) { cur = cur || { km: 0, t: 0 }; cur.km += l.km; cur.t += l.t; }
+      else if (l.km >= 0.3) { if (cur) blocks.push(cur); cur = null; }
+    }
+    if (cur) blocks.push(cur);
+    const fast = blocks.filter(b => b.km >= 0.8);
+    const km = fast.reduce((a, b) => a + b.km, 0), t = fast.reduce((a, b) => a + b.t, 0);
+    const total = laps.reduce((a, l) => a + l.km, 0);
+    // toute la sortie rapide : ce n'est pas une partie rapide, c'est une sortie soutenue
+    if (km < 2 || t < 480 || km > total * 0.7) return {};
+    return { tempo: { km: Math.round(km * 10) / 10, pace: Math.round(t / km), n: fast.length } };
   }
 
   /* Repère les répétitions rapides d'une séance de fractionné et en déduit un indice de forme.
@@ -1529,7 +1558,7 @@ const GarminCSV = (() => {
   }
   /* « 6 × 1000 m » ou « 800/1000/1200/1200/1000/800 m » */
   const repsLabel = r => r.list && r.list.length ? `${r.list.join('/')} m` : `${r.n} × ${r.m} m`;
-  return { parse, rows, num, dur, date, reps, repsLabel };
+  return { parse, rows, num, dur, date, reps, tempo, repsLabel };
 })();
 if (typeof module !== 'undefined') module.exports = GarminCSV;
 </script>
@@ -1857,6 +1886,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
       if (!r.laps || r.desc) continue;
       const res = GarminCSV.reps(r.laps.map(l => ({ km: l[0], t: l[1] })).filter(l => l.km > 0 && l.t > 0));
       if (res.reps) { r.reps = res.reps; if (res.q) r.q = res.q; if (/^Fractionné/.test(r.name || '')) r.name = `Fractionné ${GarminCSV.repsLabel(res.reps)}`; }
+      else if (!r.reps) { const tp = GarminCSV.tempo(r.laps.map(l => ({ km: l[0], t: l[1] })).filter(l => l.km > 0 && l.t > 0)).tempo; if (tp) r.tempo = tp; else delete r.tempo; }
     }
   }
   const runTitle = r => r.desc || r.name || 'Course';
@@ -2149,6 +2179,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
       ['Cadence moyenne', r.cad && `${r.cad} ppm${r.cadMax ? ` (max ${r.cadMax})` : ''}`], ['Longueur de foulée', r.stride && `${String(r.stride).replace('.', ',')} m`],
       ['Meilleure allure', r.best && `${E.fp(r.best)} /km`], ['Temps total (avec arrêts)', r.elapsed && clock(r.elapsed)], ['Calories', r.cal && `${r.cal} kcal`],
       ...(r.reps ? [['Fractions repérées automatiquement', `${GarminCSV.repsLabel(r.reps)} à ${E.fp(r.reps.pace)} /km`]] : []),
+      ...(r.tempo ? [['Partie rapide repérée', E.tempoLabel(r.tempo)]] : []),
     ].filter(x => x[1]);
     return `<button class="back" data-a="runs">‹ Toutes les sorties</button>
       <section class="runhead z-${k.type}">
@@ -2397,7 +2428,6 @@ if (typeof module !== 'undefined') module.exports = Sync;
         <label class="field"><span class="lbl">Séances par semaine</span><select id="sessions" name="sessions">${[2, 3, 4, 5, 6, 7].map(k => `<option value="${k}" ${k === nSel ? 'selected' : ''}>${k} séances</option>`).join('')}</select><small>Au plus le nombre de jours cochés. Les séances sont espacées au mieux ; 4 ou 5 pour viser un chrono ambitieux.</small></label>
         ${distFields(E.distances(p, 50), (p.exclude || []).includes('long'))}
         <label class="field"><span class="lbl">Jour de la sortie longue</span><select id="longDay" name="longDay">${E.DAYS.map((d, i) => `<option value="${i}" ${i === p.longDay ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
-        <label class="checkline"><input type="checkbox" name="longQ" value="1" ${p.longQ ? 'checked' : ''}><span><b>Du seuil dans la sortie longue</b><small>Ton travail au seuil se fait au milieu de la sortie longue (par exemple 2 × 10 min, ou 20 min de tempo) au lieu d'une séance de seuil à part. Pas pendant la reprise, les semaines allégées ni l'affûtage. Commence la semaine prochaine.</small></span></label>
         <details class="field prefs" ${Object.keys(p.prefDays || {}).length ? 'open' : ''}><summary class="lbl">Jours fixes (facultatif)</summary>
           <small>Un type de séance qui revient toujours le même jour, par exemple l'entraînement de ton club. Le programme y place une séance de ce type, et ce que tu y fais compte comme fait.</small>
           <div class="prefgrid">${E.DAYS.map((d, i) => `<label for="pref${i}">${d}</label><select id="pref${i}" name="pref${i}"><option value="">Pas de jour fixe</option>${E.PREFS.map(([k, l]) => `<option value="${k}" ${(p.prefDays || {})[i] === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`).join('')}</div>
@@ -2437,10 +2467,8 @@ if (typeof module !== 'undefined') module.exports = Sync;
     if (f.has('longKm') && !(longKm >= 5 && longKm <= 45)) { toast('Sortie longue : entre 5 et 45 km.'); return null; }
     const old = S.profile || {};
     const distChanged = chillKm !== old.chillKm || longKm !== old.longKm;
-    // option sortie longue avec seuil : date d'activation (s'applique aux semaines qui commencent après)
-    const longQ = f.get('longQ') === '1' ? (old.longQ || E.mondayOf(today())) : null;
     return Object.assign({}, old, {
-      exclude, chillKm, longKm, ...(distChanged ? { distSet: today() } : {}), longQ,
+      exclude, chillKm, longKm, ...(distChanged ? { distSet: today() } : {}),
       v2From: old.v2From || (old.start ? E.addDays(E.mondayOf(today()), 7) : E.mondayOf(today())),
       distance,
       start: old.start || E.mondayOf(today()), runDays, sessions, prefDays, longDay, baseKm: f.get('baseKm') !== '' && f.get('baseKm') != null && +f.get('baseKm') >= 0 ? +f.get('baseKm') : (old.baseKm ?? 15), created: old.created || old.start || today(),
@@ -2465,7 +2493,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
         <tr><td>Séances</td><td>${E.nSess(p)} par semaine</td></tr>
         ${Object.keys(p.prefDays || {}).length ? `<tr><td>Jours fixes</td><td>${Object.entries(p.prefDays).map(([d, t]) => `${E.DAYS[d]} : ${(E.PREFS.find(x => x[0] === t) || [, t])[1].toLowerCase()}`).join('<br>')}</td></tr>` : ''}
         <tr><td>Sortie chill</td><td>environ ${km(E.distances(p, current().week.vdot).chill)} km (repère)</td></tr>
-        <tr><td>Sortie longue</td><td>${(p.exclude || []).includes('long') ? 'Exclue' : `environ ${km(E.distances(p, current().week.vdot).long)} km (repère), le ${E.DAYS[p.longDay].toLowerCase()}${p.longQ && !(p.exclude || []).includes('seuil') ? ', avec du seuil' : ''}`}</td></tr>
+        <tr><td>Sortie longue</td><td>${(p.exclude || []).includes('long') ? 'Exclue' : `environ ${km(E.distances(p, current().week.vdot).long)} km (repère), le ${E.DAYS[p.longDay].toLowerCase()}`}</td></tr>
         ${E.EXCLUDABLE.some(x => (p.exclude || []).includes(x[0])) ? `<tr><td>Séances exclues</td><td>${E.EXCLUDABLE.filter(x => p.exclude.includes(x[0])).map(x => x[1]).join(', ')}</td></tr>` : ''}
         <tr><td>Course</td><td>${p.raceDate ? `${esc(p.raceName || LBL())}, ${fdate(p.raceDate, { day: 'numeric', month: 'long' })}` : 'Pas encore choisie'}</td></tr>
         ${p.goalTime ? `<tr><td>Objectif</td><td>${E.fmtTime(p.goalTime)}</td></tr>` : ''}
@@ -2660,6 +2688,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
     // programmes existants : la version 2 du moteur (jours et séances qui varient) s'applique à partir de la semaine
     // suivante, pour ne pas changer la semaine en cours ni réécrire l'historique
     if (S && S.profile && !S.profile.v2From) { S.profile.v2From = E.addDays(E.mondayOf(today()), 7); save(); }
+    if (S && S.profile && 'longQ' in S.profile) { delete S.profile.longQ; save(); } // ancienne option « seuil dans la sortie longue », retirée
     const kept = snapForm();
     renderView();
     restoreForm(kept);
