@@ -63,7 +63,7 @@ function profile(seed, opts = {}) {
   // version 2 du moteur (sauf SIM_V1=1) ; option sortie longue avec seuil pour un profil sur trois
   if (!process.env.SIM_V1) p.v2From = '2000-01-01';
   const r3 = rng(seed * 31 + 5);
-  if (opts.longQ !== undefined ? opts.longQ : r3() < 0.33) p.longQ = '2000-01-01';
+  if (opts.longQ) p.longQ = '2000-01-01'; else r3(); // option retirée de l'appli : seulement sur demande
   p._vdot = vdot;
   return p;
 }

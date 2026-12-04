@@ -559,14 +559,28 @@ const Engine = (() => {
     const pinned0 = avail.filter(d => prefOf(profile, d) && (ex.has('long') || d !== profile.longDay));
     // note d'un jeu de jours : écart (plafonné à 2) qu'on peut laisser entre les séances dures et la sortie longue
     const gap7 = (a, b) => Math.min(Math.abs(a - b), 7 - Math.abs(a - b));
+    // troisième vraie séance dès 4 sorties, pour un coureur confirmé, selon l'objectif :
+    // objectif ambitieux (2 % ou plus au-delà de la forme) → chaque semaine ; sinon une semaine sur deux.
+    // Marathon : une semaine sur deux, et seulement avec un objectif ambitieux (les sorties longues pèsent déjà lourd).
+    const ambitious = p.hasGoal && p.gapFinal >= 0.02;
+    const want3 = v2 && K >= 4 && p.vdot >= 36 && V >= 25 && (info.phase === 'dev' || info.phase === 'spec') && !info.recovery && !info.taper
+      && (p.D >= 42 ? ambitious && info.idx % 2 === 0 : ambitious || info.idx % 2 === 0);
+    // séances dures : au moins un jour d'écart entre elles (2 = idéal), et autant que possible avec la sortie longue
     const rankDays = set => {
       const L = ex.has('long') || !set.includes(profile.longDay) ? null : profile.longDay;
-      const c = set.filter(d => d !== L && !pinned0.includes(d)), k = Math.min(K >= 3 ? 2 : 1, c.length);
+      const hp = pinned0.filter(d => set.includes(d) && prefOf(profile, d) !== 'easy');
+      const c = set.filter(d => d !== L && !pinned0.includes(d)), k = Math.max(0, Math.min((want3 ? 3 : K >= 3 ? 2 : 1) - hp.length, c.length));
       let best = 0;
-      for (let i = 0; i < c.length; i++) for (let j = k === 2 ? i + 1 : i; j < (k === 2 ? c.length : i + 1); j++) {
-        const g = Math.min(k === 2 ? gap7(c[i], c[j]) : 7, L === null ? 7 : gap7(c[i], L), L === null || k < 2 ? 7 : gap7(c[j], L));
-        best = Math.max(best, Math.min(g, 2));
-      }
+      const rec = (start, ch) => {
+        if (ch.length === k) {
+          let g = 7;
+          const all = [...hp, ...ch];
+          for (let i = 0; i < all.length; i++) { if (L !== null) g = Math.min(g, gap7(all[i], L) + 1); for (let j = i + 1; j < all.length; j++) g = Math.min(g, gap7(all[i], all[j])); }
+          best = Math.max(best, Math.min(g, 2)); return;
+        }
+        for (let i = start; i < c.length; i++) rec(i + 1, [...ch, c[i]]);
+      };
+      rec(0, []);
       return best;
     };
     const days = chooseDays(avail, K, [...(ex.has('long') ? [] : [profile.longDay]), ...pinned0], turn, v2 ? rankDays : null);
@@ -583,6 +597,8 @@ const Engine = (() => {
     let nQ = !rot.flat().some(okKey) ? 0 : info.recovery || info.taper === 1 ? 1 : info.phase === 'reprise' ? (v2 && n >= 3 && !beginner ? 2 : 1) : (n >= 3 ? 2 : 1);
     if (n === 1 && hasLong) nQ = 0;
     if (n <= 3 && beginner) nQ = Math.min(nQ, 1); // débutant sur 3 jours : une seule séance dure, le reste en endurance
+    const q3 = want3 && nQ === 2 && n >= 4;
+    if (q3) nQ = 3;
     if (adj.maxQ !== undefined) nQ = Math.min(nQ, adj.maxQ);
     // seuil dans la sortie longue (profile.longQ) : plus proposé dans l'appli, gardé pour des variantes de sortie longue.
     // Elle compte alors comme une des séances dures de la semaine.
@@ -619,29 +635,43 @@ const Engine = (() => {
       return q;
     };
     const qs = [], keys = [];
+    // troisième séance : l'allure course en priorité (le plus spécifique à l'objectif), sinon toute autre séance autorisée
+    const third0 = [...new Set(Object.values(ROT[rk]).flat(2))].filter(k => FAM[k] === 'allure' && (p.hasGoal || k !== 'obj') && okKey(k));
+    const third = third0.length ? third0 : [...new Set(rot.flat())].filter(okKey);
     const pickQ = (i, sc) => {
       // une seule séance : alterne d'une semaine à l'autre entre les deux familles
-      const fam = longHard ? rot[0] : nQ === 1 ? rot[((info.idx % rot.length) + rot.length) % rot.length] : rot[i];
+      const fam = longHard ? rot[0] : nQ === 1 ? rot[((info.idx % rot.length) + rot.length) % rot.length] : i < rot.length ? rot[i] : third;
       // familles exclues retirées ; si toute la famille l'est, on pioche dans l'autre
       let list = fam.filter(okKey);
       if (!list.length) list = allKeys;
       const at = ((Math.floor(info.idx / (nQ === 1 ? 2 : 1)) % list.length) + list.length) % list.length;
       // ordre de préférence : la rotation, puis les autres séances autorisées ; jamais deux fois la même séance dans la semaine
       const order = [...list.slice(at), ...list.slice(0, at), ...allKeys].filter((k, j, a) => a.indexOf(k) === j);
-      const fresh = order.filter(k => !keys.slice(0, i).includes(k));
+      // et pas deux séances du même format (400 m vite puis 400 m allure course, 1000 m seuil puis 1000 m allure)
+      const SAME = { v400: 'a400', a400: 'v400', a1000: 'cruise', cruise: 'a1000' };
+      const fresh0 = order.filter(k => !keys.slice(0, i).includes(k));
+      const fresh1 = fresh0.filter(k => !keys.slice(0, i).includes(SAME[k]));
+      const fresh = fresh1.length ? fresh1 : fresh0;
       if (!fresh.length) return [null, null];
       for (const k of fresh) { const q = fit(k, sc); if (q.km <= qMax) return [k, q]; }
       return fresh.map(k => [k, fit(k, sc)]).sort((a, b) => a[1].km - b[1].km)[0];
     };
     // sortie de la phase de reprise : la deuxième séance dure arrive en douceur la première semaine
     const prevInfo = weekInfo(profile, addDays(monday, -7));
-    const ease = i => i === 1 && (prevInfo.phase === 'reprise' || info.phase === 'reprise') && (info.phase !== 'reprise' || v2) ? (info.phase === 'reprise' ? 0.75 : 0.7) : 1;
+    const ease = i => i === 2 ? 0.85 : i === 1 && (prevInfo.phase === 'reprise' || info.phase === 'reprise') && (info.phase !== 'reprise' || v2) ? (info.phase === 'reprise' ? 0.75 : 0.7) : 1;
     // minutes de seuil dans la sortie longue (même dosage qu'un tempo), en blocs une semaine sur deux
     let thr = longHard ? { min: Math.max(15, Math.round(clamp(Vq * 0.6, 15, 30) * scale / 5) * 5), blocks: info.idx % 2 === 0 } : null;
     const longWork = () => thr ? thr.min * 60 / p.T : 0;
     for (let i = 0; i < nQ; i++) { const [k, q] = pickQ(i, scale * ease(i)); keys[i] = k; qs[i] = q; }
+    // plus assez de séances différentes (familles exclues) : on garde d'abord les jours fixes
+    if (qs.some(q => !q)) {
+      const ok = keys.map((k, i) => [k, qs[i]]).filter(x => x[1]);
+      keys.length = qs.length = 0; ok.forEach(([k, q]) => { keys.push(k); qs.push(q); });
+      qDays.length = ok.length; nQ = ok.length;
+    }
+    const key3 = q3 ? keys[2] : null; // la troisième séance remplace une sortie chill
     // deux séances dures sans jour fixe : leur ordre dans la semaine s'inverse une semaine sur deux
-    if (v2 && nQ === 2 && !usedPins.length && info.idx % 2) { keys.reverse(); qs.reverse(); }
+    if (v2 && nQ >= 2 && !usedPins.length) { const r = info.idx % nQ; keys.push(...keys.splice(0, r)); qs.push(...qs.splice(0, r)); }
     for (let j = 0; j < Math.min(usedPins.length, nQ); j++) {
       const F = PREF_FAM[prefOf(profile, qDays[j])];
       if (!F || (keys[j] && F.includes(FAM[keys[j]]))) continue;
@@ -652,16 +682,17 @@ const Engine = (() => {
     }
     for (let i = nQ - 1; i >= 0; i--) if (!qs[i]) { qs.splice(i, 1); keys.splice(i, 1); qDays.splice(i, 1); }
     nQ = qs.length;
+    const capI = () => v2 && q3 && nQ >= 3 ? 0.27 : 0.25; // après retrait de la 3e séance : retour à 25 %
     // intensité : au plus 25 % du volume de la semaine en travail rapide (principe 80/20, adapté aux petits volumes)
     const volOf = () => longKm + chillKm * Math.max(0, n - nQ - (hasLong ? 1 : 0)) + qs.reduce((a, q) => a + q.km, 0);
     for (const k of [0.85, 0.7, 0.55, 0.4]) {
       const work = qs.reduce((a, q) => a + workKm(q), 0) + longWork(), vol = volOf();
-      if (vol < 15 || work <= vol * 0.25) break;
+      if (vol < 15 || work <= vol * capI()) break;
       for (let i = 0; i < nQ; i++) qs[i] = fit(keys[i], scale * k * ease(i));
     }
     // toujours trop d'intensité pour le volume (petit volume, deux séances au minimum) : une seule séance dure
     // (à 3 sorties par semaine, deux vraies séances : on tolère un peu plus d'intensité avant d'en retirer une)
-    if ((nQ > 1 || (nQ && longHard)) && volOf() >= 15 && qs.reduce((a, q) => a + workKm(q), 0) + longWork() > volOf() * (v2 && n <= 3 ? 0.3 : 0.26)) {
+    if ((nQ > 1 || (nQ && longHard)) && volOf() >= 15 && qs.reduce((a, q) => a + workKm(q), 0) + longWork() > volOf() * (capI() + (v2 && (n <= 3 || q3) ? 0.04 : 0.01))) {
       // on retire une séance hors jour fixe ; s'il n'y en a pas, la sortie longue redevient classique
       const i = qDays.map((d, j) => j).filter(j => !usedPins.includes(qDays[j])).pop();
       if (i !== undefined) { qs.splice(i, 1); keys.splice(i, 1); qDays.splice(i, 1); nQ = qs.length; } else thr = null;
@@ -701,11 +732,27 @@ const Engine = (() => {
     const finalVol = () => (hasLong ? lk : 0) + ck * easyDays.length + qs.reduce((a, q) => a + q.km, 0);
     for (const k of [0.85, 0.7, 0.55, 0.4]) {
       const work = qs.reduce((a, q) => a + workKm(q), 0) + longWork(), vol = finalVol();
-      if (vol < 20 || work <= vol * 0.25) break;
+      if (vol < 20 || work <= vol * capI()) break;
       const next = qs.map((q0, i) => { if (q0.test || !keys[i]) return q0; const q = fit(keys[i], scale * k * ease(i)); return q.km < q0.km || workKm(q) < workKm(q0) ? q : q0; });
       const nv = (hasLong ? lk : 0) + ck * easyDays.length + next.reduce((a, q) => a + q.km, 0);
       if (hasLong && !dist.set && lk / nv > 0.55) break; // sans réduire au point que la sortie longue pèse plus de la moitié de la semaine
       next.forEach((q, i) => { qs[i] = q; });
+    }
+    // troisième séance : elle prend la place d'une sortie chill, sans faire baisser le volume de la semaine
+    // (échauffement et retour au calme allongés, dans la limite de taille d'une séance dure)
+    const i3 = key3 ? keys.indexOf(key3) : -1;
+    const padOk = q => q && !q.test && q.wo[0].k === 'warmup' && q.wo[q.wo.length - 1].k === 'cooldown';
+    let deficit = i3 >= 0 && qs[i3] ? ck - qs[i3].km : 0;
+    const order = i3 >= 0 ? [i3, ...qs.map((q, i) => i).filter(i => i !== i3)] : [];
+    for (const i of order) {
+      if (!padOk(qs[i]) || deficit < 1) continue;
+      const q = qs[i], extra = r5(Math.min(deficit, qMax - q.km, 4));
+      if (extra >= 1) {
+        deficit -= extra;
+        const w0 = q.wo[0].m / 1000, c0 = q.wo[q.wo.length - 1].m / 1000, ew = r5(extra * 0.6), ec = extra - ew;
+        const wo = q.wo.slice(); wo[0] = { ...wo[0], m: (w0 + ew) * 1000 }; wo[wo.length - 1] = { ...wo[wo.length - 1], m: (c0 + ec) * 1000 };
+        qs[i] = { ...q, km: r5(q.km + extra), wo, steps: [warm(p, w0 + ew), ...q.steps.slice(1, -1), cool(c0 + ec)] };
+      }
     }
     if (hasLong) put(longDay, longRun(lk, p, block, thr));
     qDays.forEach((d, i) => put(d, usedPins.includes(d) ? { ...qs[i], pinned: true,

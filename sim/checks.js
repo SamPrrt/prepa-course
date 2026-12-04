@@ -54,7 +54,7 @@ function checkWeek(p, w, prev, out, ctx) {
   }
   // part de l'intensité (travail dur hors échauffement), sur les semaines normales
   const work = ss.filter(s => s.hard && s.type !== 'race').reduce((a, s) => a + workKm(s), 0);
-  if (vol >= 20 && !ss.some(s => s.test) && ss.filter(s => s.hard).length >= 2 && work / vol > (p.v2From && ss.length <= 3 ? 0.31 : 0.27) && w.phase !== 'race') v('intensity', `${Math.round(work / vol * 100)} % du volume en intensité (${Math.round(work)}/${Math.round(vol)} km)`);
+  if (vol >= 20 && !ss.some(s => s.test) && ss.filter(s => s.hard).length >= 2 && work / vol > (p.v2From && (ss.length <= 3 || ss.filter(s => s.hard && !s.test && s.type !== 'long').length >= 3) ? 0.32 : 0.27) && w.phase !== 'race') v('intensity', `${Math.round(work / vol * 100)} % du volume en intensité (${Math.round(work)}/${Math.round(vol)} km)`);
   if (long && ss.length >= 3 && !p.longKm && long.km / vol > 0.55 && w.phase !== 'race') v('longShare', `sortie longue ${long.km} km = ${Math.round(long.km / vol * 100)} % de la semaine`);
   // sortie longue avec seuil : le seuil au milieu, du facile avant et après, jamais à côté d'une autre séance dure
   for (const s of ss.filter(x => x.longQ)) {
