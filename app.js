@@ -1063,7 +1063,20 @@
     const kept = snapForm();
     renderView();
     restoreForm(kept);
+    bindFiles();
   }
+  /* Choix de fichier : écouté directement sur chaque bouton. Sur téléphone, le sélecteur met l'appli en arrière-plan ;
+     au retour, la page est redessinée (visibilitychange, synchro) et le bouton d'origine n'est plus dans la page :
+     un écouteur posé sur le document ne recevrait plus l'événement, celui du bouton si. */
+  function fileChosen(e) {
+    const el = e.target, files = [...(el.files || [])];
+    el.value = '';
+    if (!files.length) return;
+    if (el.id === 'estfile') estimateFrom(files);
+    else if (el.id === 'csvfile') importFiles(files);
+    else if (el.id === 'restorefile') readBackup(files[0]);
+  }
+  function bindFiles() { document.querySelectorAll('input[type=file]').forEach(i => { i.onchange = fileChosen; }); }
   function renderView() {
     const app = $('#app');
     if (ui.loading) { app.innerHTML = `<div class="wrap"><div class="topbar">${brand()}</div><p class="hint loading">Chargement de ton programme…</p></div>`; return; }
@@ -1199,7 +1212,7 @@
     if (armed === el) { clearTimeout(el._t); armed = null; }
     fn(el.dataset.id);
   });
-  document.addEventListener('change', e => { if (e.target.id === 'estfile') { estimateFrom(e.target.files); e.target.value = ''; return; } if (e.target.id === 'csvfile') { importFiles(e.target.files); e.target.value = ''; return; } if (e.target.id === 'restorefile') { readBackup(e.target.files[0]); e.target.value = ''; } });
+  bindFiles(); // boutons déjà affichés (les suivants sont reliés à chaque rendu)
   document.addEventListener('submit', e => {
     e.preventDefault();
     if (e.target.id === 'lapdates') { confirmPending(e.target); return; }
