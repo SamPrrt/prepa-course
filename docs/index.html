@@ -1918,7 +1918,11 @@ if (typeof module !== 'undefined') module.exports = Sync;
     await save(); render(); scrollTo(0, 0);
     toast('Sauvegarde restaurée.');
   }
-  const restoreBtn = (label = 'Restaurer une sauvegarde', cls = 'btn ghost') => `<label class="${cls} filebtn"><input type="file" id="restorefile" accept=".json,application/json">${label}</label>`;
+  /* Filtre du sélecteur de fichiers, seulement sur ordinateur. Sur téléphone, les fichiers téléchargés depuis Garmin
+     ont souvent un autre type (text/comma-separated-values, application/octet-stream…) et apparaissent grisés :
+     pas de filtre, le contenu est de toute façon vérifié à la lecture. */
+  const accept = (ext, mime) => /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1 ? '' : ` accept="${ext},${mime}"`;
+  const restoreBtn = (label = 'Restaurer une sauvegarde', cls = 'btn ghost') => `<label class="${cls} filebtn"><input type="file" id="restorefile"${accept('.json', 'application/json')}>${label}</label>`;
   function restorePanel() {
     if (!ui.restore) return '';
     const st = ui.restore.state;
@@ -2473,7 +2477,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
           <div class="pair"><select id="refDist" name="refDist" aria-label="Distance">${rOpts}</select>${timeInputs('ref', p.refTime)}</div>
           <label class="sublbl">Couru ou estimé le <input id="refDate" name="refDate" type="date" max="${today()}" value="${esc(p.refDate || '')}"></label>
           <small>Un chrono récent, ou ce que tu pourrais courir aujourd'hui. Tes allures d'entraînement partent de là, pour progresser vers l'objectif sans te blesser.</small>
-          <label class="estimate"><input type="file" id="estfile" accept=".csv,text/csv" multiple><span>Estimer d'après des fichiers de séance Garmin</span></label>
+          <label class="estimate"><input type="file" id="estfile"${accept('.csv', 'text/csv')} multiple><span>Estimer d'après des fichiers de séance Garmin</span></label>
           ${ui.estimate ? `<small class="estinfo">${esc(ui.estimate)}</small>` : '<small>Les fichiers servent seulement à remplir ce chrono : rien n\'est enregistré.</small>'}</div>
         <label class="field"><span class="lbl">Kilomètres par semaine en ce moment</span><input id="baseKm" name="baseKm" type="number" min="0" max="150" inputmode="numeric" value="${p.baseKm ?? 20}"><small>Sert à proposer tes premières distances et à doser les séances dures au début.</small></label>
       </fieldset>
@@ -2588,7 +2592,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
         <li><b>Une séance à la fois</b> : ouvre l'activité, menu ⚙ → <b>Exporter en CSV</b>. Ce fichier détaille tes fractions mais ne contient pas la date : la page te la demandera.</li>
       </ol>
       <p class="lbl">2. Importe le fichier ici</p>
-      <label class="drop" id="drop"><input type="file" id="csvfile" accept=".csv,text/csv" multiple><b>Choisir un ou plusieurs fichiers CSV</b><span>ou glisse-les ici</span></label>
+      <label class="drop" id="drop"><input type="file" id="csvfile"${accept('.csv', 'text/csv')} multiple><b>Choisir un ou plusieurs fichiers CSV</b><span>ou glisse-les ici</span></label>
       ${ui.pending.length ? pendingForm() : ''}
       ${ui.importInfo ? `<p class="importinfo">${esc(ui.importInfo)}</p>` : ''}`;
   }
@@ -2633,6 +2637,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
     const lists = [], laps = [], errors = [];
     let skipped = 0;
     for (const f of files) {
+      if (/\.(fit|gpx|tcx|zip|kml)$/i.test(f.name)) { errors.push(`${f.name} : ce n'est pas un fichier CSV. Sur Garmin Connect, ouvre la séance, menu ⚙ → Exporter en CSV.`); continue; }
       try {
         const res = GarminCSV.parse(await f.text());
         if (res.kind === 'laps') laps.push({ ...res.run, file: f.name, order: +(f.name.match(/\d{6,}/) || [0])[0] });
@@ -2666,6 +2671,7 @@ if (typeof module !== 'undefined') module.exports = Sync;
     files = [...(files || [])];
     const runs = [];
     for (const f of files) {
+      if (/\.(fit|gpx|tcx|zip|kml)$/i.test(f.name)) continue; // pas un CSV
       try {
         const res = GarminCSV.parse(await f.text());
         if (res.kind === 'laps') runs.push({ ...res.run, date: today() });
