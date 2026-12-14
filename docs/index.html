@@ -663,6 +663,18 @@ const Engine = (() => {
     },
   };
   /* Kilomètres de travail rapide d'une séance (hors échauffement et retour au calme). */
+  /* Plus grosse séance de fractions rapides (VMA, allure course) des 6 dernières semaines, en km de fractions.
+     Le seuil n'est pas compté : ses fractions sont plus lentes. */
+  function fastHist(runs, monday, vdot) {
+    const T = pacesFor(vdot).T;
+    let best = 0;
+    for (const r of runs) {
+      if (!r.reps || r.manual || r.date >= monday || r.date < addDays(monday, -42) || !(r.reps.pace < T * 0.97)) continue;
+      const km = r.reps.list ? r.reps.list.reduce((a, m) => a + m, 0) / 1000 : r.reps.n * r.reps.m / 1000;
+      best = Math.max(best, km);
+    }
+    return best;
+  }
   function workKm(q) {
     let m = 0;
     const walk = (steps, mult) => { for (const x of steps || []) { if (x.rep) walk(x.steps, mult * x.rep); else if (x.k === 'active') m += mult * (x.m ? x.m / 1000 : x.s ? x.s / (x.pace ? (x.pace[0] + x.pace[1]) / 2 : 240) : 0); } };
@@ -964,15 +976,41 @@ const Engine = (() => {
     const qMax = Math.min(Math.max(longKm, chillKm * 1.3, 7) * 1.1, 100 * 60 / ((p.eSlow + p.pR) / 2));
     if (longHard) { const ok0 = okKey, ok1 = k => ok0(k) && FAM[k] !== 'seuil'; if (rot.flat().some(ok1)) okKey = ok1; }
     const allKeys = [...new Set(rot.flat())].filter(okKey);
-    const fit = (key, sc) => {
+    /* Version 3 (à partir du 14 décembre 2026) : une séance dure est une vraie séance pour le niveau du coureur.
+       - minimum de travail rapide selon la forme (VDOT) et la plus grosse séance de fractions récente ;
+       - le seuil compte pour 75 % dans le plafond d'intensité (il fatigue moins que la VMA ou l'allure course) ;
+       - trop d'intensité : une seule séance est allégée, les autres gardent leur taille ;
+       - échauffement et retour au calme plus longs pour les coureurs confirmés. */
+    const v3 = v2 && monday >= (profile.v3From || '2026-12-14');
+    const lvlKm = clamp((p.vdot - 30) * 0.15, 0, 5); // VDOT 40 → 1,5 km de fractions, 50 → 3 km, 60 → 4,5 km
+    const seuilMin = clamp((p.vdot - 30) * 0.8, 0, 24); // minutes au seuil
+    const floorOf = (key, base) => {
+      if (!v3 || info.taper || adj.maxQ !== undefined || adj.noVma) return 0;
+      const fl = FAM[key] === 'seuil' ? seuilMin * 60 / p.T : Math.max(lvlKm, Math.min((adj.fastHist || 0) * 0.75, lvlKm * 1.3));
+      return fl * Math.min(1, base);
+    };
+    const wu = v3 && p.vdot >= 50 ? 3 : v3 && p.vdot >= 44 ? 2.5 : WU, cd = v3 && p.vdot >= 44 ? 2 : CD;
+    const fit = (key, sc, base = sc, fm = 1) => {
       let q = W[key](Vq, p, sc);
       for (const k of [0.85, 0.7, 0.55, 0.4]) { if (q.km <= qMax) break; q = W[key](Vq, p, sc * k); }
+      const fl = floorOf(key, base) * fm;
+      if (fl > 0 && workKm(q) < fl * 0.97) {
+        for (let s2 = sc + 0.05; s2 <= 3; s2 += 0.05) { const q2 = W[key](Vq, p, s2); if (q2.km > qMax) break; if (workKm(q2) > workKm(q)) q = q2; if (workKm(q) >= fl * 0.97) break; }
+      }
       if (q.km > qMax) { // échauffement 1,5 km et retour au calme 1 km
         q = { ...q, km: r5(q.km - 1), steps: [warm(p, 1.5), ...q.steps.slice(1, -1), cool(1)], wo: q.wo.slice() };
         q.wo[0] = { ...q.wo[0], m: 1500 }; q.wo[q.wo.length - 1] = { ...q.wo[q.wo.length - 1], m: 1000 };
+      } else if (wu + cd > WU + CD) { // coureur confirmé : échauffement et retour au calme plus longs, dans la limite de taille
+        const extra = Math.min(wu + cd - WU - CD, qMax - q.km);
+        if (extra >= 0.5) {
+          const ew = Math.min(wu - WU, extra), ec = r5(extra - ew), w1 = WU + ew, c1 = CD + ec;
+          q = { ...q, km: r5(q.km + extra), steps: [warm(p, w1), ...q.steps.slice(1, -1), cool(c1)], wo: q.wo.slice() };
+          q.wo[0] = { ...q.wo[0], m: w1 * 1000 }; q.wo[q.wo.length - 1] = { ...q.wo[q.wo.length - 1], m: c1 * 1000 };
+        }
       }
       return q;
     };
+    const wk = q => workKm(q) * (v3 && q.type === 'seuil' ? 0.75 : 1); // poids dans le plafond d'intensité
     const qs = [], keys = [];
     // troisième séance : l'allure course en priorité (le plus spécifique à l'objectif), sinon toute autre séance autorisée
     const third0 = [...new Set(Object.values(ROT[rk]).flat(2))].filter(k => FAM[k] === 'allure' && (p.hasGoal || k !== 'obj') && okKey(k));
@@ -992,11 +1030,13 @@ const Engine = (() => {
       const fresh1 = fresh0.filter(k => !keys.slice(0, i).includes(SAME[k]));
       const fresh = fresh1.length ? fresh1 : fresh0;
       if (!fresh.length) return [null, null];
-      for (const k of fresh) { const q = fit(k, sc); if (q.km <= qMax) return [k, q]; }
-      return fresh.map(k => [k, fit(k, sc)]).sort((a, b) => a[1].km - b[1].km)[0];
+      for (const k of fresh) { const q = fit(k, sc, baseOf(i)); if (q.km <= qMax) return [k, q]; }
+      return fresh.map(k => [k, fit(k, sc, baseOf(i))]).sort((a, b) => a[1].km - b[1].km)[0];
     };
     // sortie de la phase de reprise : la deuxième séance dure arrive en douceur la première semaine
     const prevInfo = weekInfo(profile, addDays(monday, -7));
+    // minimum par séance : suit les allègements (semaine allégée, sortie de reprise), pas la légère réduction de la 3e séance
+    const baseOf = i => scale * (ease(i) < 0.8 ? ease(i) : 1);
     const ease = i => i === 2 ? 0.85 : i === 1 && (prevInfo.phase === 'reprise' || info.phase === 'reprise') && (info.phase !== 'reprise' || v2) ? (info.phase === 'reprise' ? 0.75 : 0.7) : 1;
     // minutes de seuil dans la sortie longue (même dosage qu'un tempo), en blocs une semaine sur deux
     let thr = longHard ? { min: Math.max(15, Math.round(clamp(Vq * 0.6, 15, 30) * scale / 5) * 5), blocks: info.idx % 2 === 0 } : null;
@@ -1017,21 +1057,30 @@ const Engine = (() => {
       const i = keys.findIndex((k, i) => i > j && k && F.includes(FAM[k]));
       if (i > 0) { [keys[i], keys[j]] = [keys[j], keys[i]]; [qs[i], qs[j]] = [qs[j], qs[i]]; continue; }
       const alt = [...rot.flat(), ...Object.keys(FAM)].filter((k, x, a) => a.indexOf(k) === x && okKey(k) && F.includes(FAM[k]) && !keys.includes(k));
-      if (alt.length) { const k = alt[((info.idx % alt.length) + alt.length) % alt.length]; keys[j] = k; qs[j] = fit(k, scale * ease(j)); }
+      if (alt.length) { const k = alt[((info.idx % alt.length) + alt.length) % alt.length]; keys[j] = k; qs[j] = fit(k, scale * ease(j), baseOf(j)); }
     }
     for (let i = nQ - 1; i >= 0; i--) if (!qs[i]) { qs.splice(i, 1); keys.splice(i, 1); qDays.splice(i, 1); }
     nQ = qs.length;
     const capI = () => v2 && q3 && nQ >= 3 ? 0.27 : 0.25; // après retrait de la 3e séance : retour à 25 %
     // intensité : au plus 25 % du volume de la semaine en travail rapide (principe 80/20, adapté aux petits volumes)
     const volOf = () => longKm + chillKm * Math.max(0, n - nQ - (hasLong ? 1 : 0)) + qs.reduce((a, q) => a + q.km, 0);
+    const lightI = () => nQ >= 2 ? qDays.map((d, j) => j).filter(j => !usedPins.includes(qDays[j]) && qs[j] && !qs[j].test).pop() : undefined;
+    let jl = -1;
+    if (v3) {
+      const j = lightI();
+      if (j !== undefined) for (const k of [0.85, 0.7, 0.55, 0.4]) {
+        if (volOf() < 15 || qs.reduce((a, q) => a + wk(q), 0) + longWork() <= volOf() * capI()) break;
+        qs[j] = fit(keys[j], scale * k * ease(j), baseOf(j), 0.75); jl = j;
+      }
+    }
     for (const k of [0.85, 0.7, 0.55, 0.4]) {
-      const work = qs.reduce((a, q) => a + workKm(q), 0) + longWork(), vol = volOf();
+      const work = qs.reduce((a, q) => a + wk(q), 0) + longWork(), vol = volOf();
       if (vol < 15 || work <= vol * capI()) break;
-      for (let i = 0; i < nQ; i++) qs[i] = fit(keys[i], scale * k * ease(i));
+      for (let i = 0; i < nQ; i++) if (i !== jl) qs[i] = fit(keys[i], scale * k * ease(i), baseOf(i));
     }
     // toujours trop d'intensité pour le volume (petit volume, deux séances au minimum) : une seule séance dure
     // (à 3 sorties par semaine, deux vraies séances : on tolère un peu plus d'intensité avant d'en retirer une)
-    if ((nQ > 1 || (nQ && longHard)) && volOf() >= 15 && qs.reduce((a, q) => a + workKm(q), 0) + longWork() > volOf() * (capI() + (v2 && (n <= 3 || q3) ? 0.04 : 0.01))) {
+    if ((nQ > 1 || (nQ && longHard)) && volOf() >= 15 && qs.reduce((a, q) => a + wk(q), 0) + longWork() > volOf() * (capI() + (v2 && (n <= 3 || q3) ? 0.04 : 0.01))) {
       // on retire une séance hors jour fixe ; s'il n'y en a pas, la sortie longue redevient classique
       const i = qDays.map((d, j) => j).filter(j => !usedPins.includes(qDays[j])).pop();
       if (i !== undefined) { qs.splice(i, 1); keys.splice(i, 1); qDays.splice(i, 1); nQ = qs.length; } else thr = null;
@@ -1045,6 +1094,14 @@ const Engine = (() => {
       if (ti < 0) ti = qs.findIndex((x, i) => free(i));
       // jamais sur un jour fixe (séance du club) : pas de test cette semaine-là
       if (ti >= 0 && t.km <= Math.max(qMax, 8)) qs[ti] = t;
+      // coureur confirmé : même échauffement et retour au calme que ses autres séances
+      if (ti >= 0 && qs[ti] === t && wu + cd > WU + CD) {
+        const w1 = Math.max(2.5, wu), extra = w1 - 2.5 + cd - CD;
+        if (extra >= 0.5 && t.km + extra <= Math.max(qMax, 8)) {
+          const wo = t.wo.slice(); wo[0] = { ...wo[0], m: w1 * 1000 }; wo[wo.length - 1] = { ...wo[wo.length - 1], m: cd * 1000 };
+          qs[ti] = { ...t, km: r5(t.km + extra), wo, steps: [warm(p, w1), ...t.steps.slice(1, -1), cool(cd)] };
+        }
+      }
     }
     // semi et marathon : une sortie longue sur deux finit à allure course pendant la phase spécifique
     let block = 0;
@@ -1070,9 +1127,10 @@ const Engine = (() => {
     // contrôle final de l'intensité, sur les distances définitives (le test de forme reste tel quel)
     const finalVol = () => (hasLong ? lk : 0) + ck * easyDays.length + qs.reduce((a, q) => a + q.km, 0);
     for (const k of [0.85, 0.7, 0.55, 0.4]) {
-      const work = qs.reduce((a, q) => a + workKm(q), 0) + longWork(), vol = finalVol();
+      const work = qs.reduce((a, q) => a + wk(q), 0) + longWork(), vol = finalVol();
       if (vol < 20 || work <= vol * capI()) break;
-      const next = qs.map((q0, i) => { if (q0.test || !keys[i]) return q0; const q = fit(keys[i], scale * k * ease(i)); return q.km < q0.km || workKm(q) < workKm(q0) ? q : q0; });
+      const j = v3 ? lightI() : undefined;
+      const next = qs.map((q0, i) => { if (q0.test || !keys[i]) return q0; const q = fit(keys[i], scale * k * ease(i), baseOf(i), i === j ? 0.75 : 1); return q.km < q0.km || workKm(q) < workKm(q0) ? q : q0; });
       const nv = (hasLong ? lk : 0) + ck * easyDays.length + next.reduce((a, q) => a + q.km, 0);
       if (hasLong && !dist.set && lk / nv > 0.55) break; // sans réduire au point que la sortie longue pèse plus de la moitié de la semaine
       next.forEach((q, i) => { qs[i] = q; });
@@ -1116,6 +1174,7 @@ const Engine = (() => {
     const feel = feelAdj(profile, monday), back = afterPause(profile, monday);
     const adj = { longest: Math.max(0, ...runs.filter(r => !r.manual && r.date < monday && r.date >= addDays(monday, -42)).map(r => r.distance / 1000)) }, adjust = [];
     let mult = 1, ramp = 1.1, bump = 0;
+    adj.fastHist = fastHist(runs, monday, form.vdot);
     adj.calib = !form.solid; // forme lue sur des sorties faciles seulement : un premier test dès la semaine 2
     if (feel.pain) { mult *= 0.85; adj.maxQ = 1; adj.noVma = true; adjust.push('douleur signalée : une seule séance dure, sans fractionné court. Si elle persiste, consulte'); }
     else if (feel.tired) { mult *= 0.9; adj.scale = 0.9; adjust.push('séances ressenties difficiles : semaine un peu allégée'); }
