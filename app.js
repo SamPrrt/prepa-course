@@ -278,6 +278,32 @@
     return { t, week, tr };
   }
 
+  /* n semaines avant la semaine en cours, de la plus récente à la plus ancienne (jamais avant le début du programme). */
+  function pastWeeks(n) {
+    const t = today(), p = S.profile, out = [];
+    for (let i = 1; i <= n; i++) {
+      const m = E.addDays(E.mondayOf(t), -7 * i);
+      if (E.addDays(m, 6) < p.start) break;
+      const w = E.planWeek(p, S.runs, m);
+      out.push({ week: w, tr: E.track(p, S.runs, w, t, S.coveredUntil) });
+    }
+    return out;
+  }
+  const hasPast = n => E.addDays(E.mondayOf(today()), -7 * n + 6) >= S.profile.start;
+  /* Séances passées sans sortie ni réponse : semaine en cours et les 2 précédentes. */
+  function unanswered() {
+    const { week, tr } = current();
+    return [{ week, tr }, ...pastWeeks(2)].flatMap(x => x.tr.sessions.filter(s => !s.skipped && x.tr.st[s.id].status === 'pending').map(s => ({ s, st: x.tr.st[s.id] })))
+      .sort((a, b) => a.s.date < b.s.date ? -1 : 1);
+  }
+  /* Séances à qui rattacher un fichier de séance importé : passées, sans sortie, sur les 3 dernières semaines. */
+  function candidates() {
+    const t = today(), { week, tr } = current();
+    return [{ week, tr }, ...pastWeeks(3)].flatMap(x => x.tr.sessions.filter(s => s.date <= t && !s.skipped && ['pending', 'missed', 'today'].includes(x.tr.st[s.id].status)))
+      .sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 8);
+  }
+  const dshort = d => fdate(d, { weekday: 'short', day: 'numeric', month: 'short' }).replace(/\./g, '');
+
   // ---------- composants ----------
   function statusChip(st) {
     const m = { done: ['ok', 'Faite'], missed: ['bad', 'Manquée'], moved: ['mute', 'Reportée'], today: ['acc', 'Aujourd\'hui'], pending: ['warn', 'À confirmer'], replaced: ['ok', 'Remplacée'], claimed: ['warn', 'Déclarée'], upcoming: ['', ''] }[st.status] || ['', ''];
@@ -353,12 +379,12 @@
     const relink = (S.profile.unlink || {})[s.id] ? `<p class="hint">Sortie détachée de cette séance. <button class="linkbtn" data-a="relink" data-confirm="Confirmer" data-id="${s.id}">Annuler</button></p>` : '';
     if (st.status === 'missed') {
       const mine = (S.profile.marks || {})[s.id] === 'missed';
-      return `${relink}<div class="result bad"><p>${mine ? 'Marquée « pas faite ».' : 'Pas de sortie trouvée ce jour-là.'} Le programme en tient compte.</p>
-        <div class="row">${mine ? `<button class="btn ghost small" data-a="unmark" data-confirm="Confirmer l’annulation" data-id="${s.id}">Annuler</button>` : `<button class="btn ghost small" data-a="done" data-confirm="Confirmer : faite" data-id="${s.id}">Je l'ai faite</button>`}${otherBtn(s)}</div></div>`;
+      return `${relink}<div class="result bad"><p>${mine ? 'Marquée « pas faite ».' : st.auto ? 'Pas de sortie importée pour ce jour, alors qu’une sortie plus récente l’est : comptée comme manquée.' : 'Pas de sortie trouvée ce jour-là.'} Le programme en tient compte.</p>
+        <div class="row">${mine ? `<button class="btn ghost small" data-a="unmark" data-confirm="Confirmer l’annulation" data-id="${s.id}">Annuler</button>` : `<button class="btn ghost small" data-a="done" data-confirm="Confirmer : faite" data-id="${s.id}">Je l'ai faite</button><button class="btn ghost small" data-a="import">Importer le CSV</button>`}${otherBtn(s)}</div></div>`;
     }
     if (st.status === 'pending') {
-      return `${relink}<div class="result warn"><p>Pas encore de données pour ce jour. Importe le CSV de la séance pour la valider, ou réponds ici :</p>
-        <div class="row"><button class="btn small" data-a="done" data-confirm="Confirmer : faite" data-id="${s.id}">Je l'ai faite</button><button class="btn ghost small" data-a="skip" data-confirm="Confirmer : pas faite" data-id="${s.id}">Pas faite</button>${otherBtn(s)}</div></div>`;
+      return `${relink}<div class="result warn"><p>${st.ask ? `Pas de sortie importée pour ce jour, alors que tu as importé une sortie plus récente. Importe-la ou dis si tu l'as faite : sans réponse, elle comptera comme manquée à partir du ${fdate(st.deadline, { weekday: 'long', day: 'numeric', month: 'long' })}.` : 'Pas encore de données pour ce jour. Importe le CSV de la séance pour la valider, ou réponds ici :'}</p>
+        <div class="row"><button class="btn small" data-a="done" data-confirm="Confirmer : faite" data-id="${s.id}">Je l'ai faite</button><button class="btn ghost small" data-a="skip" data-confirm="Confirmer : pas faite" data-id="${s.id}">Pas faite</button><button class="btn ghost small" data-a="import">Importer le CSV</button>${otherBtn(s)}</div></div>`;
     }
     if (st.status === 'today') {
       return `${relink}<div class="row"><button class="btn primary" data-a="done" data-confirm="Confirmer : faite" data-id="${s.id}">Je l'ai faite</button>${otherBtn(s)}${offBtn(s)}</div>
@@ -398,7 +424,7 @@
     const ts = tr.sessions.find(s => s.date === t && !s.skipped);
     const next = tr.sessions.find(s => s.date > t && !s.skipped);
     const done = E.weekKm(S.runs, week.monday), planned = E.sumKm(tr.sessions);
-    const pending = tr.sessions.filter(s => tr.st[s.id].status === 'pending').length;
+    const un = unanswered(), ask = un.filter(x => x.st.ask).sort((a, b) => a.st.deadline < b.st.deadline ? -1 : 1);
     const race = p.raceDate && p.raceDate >= t ? E.diffDays(t, p.raceDate) : null;
     const notes = [...(week.why ? [`Semaine ajustée : ${week.why}.`] : []), ...tr.notes];
     const pause = E.inPause(p, t);
@@ -412,7 +438,7 @@
         ${p.goalTime ? `<p class="sub goalline">Objectif <b>${E.fmtTime(p.goalTime)}</b> · forme actuelle ${week.measured ? E.fmtTime(week.paces.pR * D()) : 'à préciser'}</p>` : ''}
         ${race === null ? `<p class="sub">Pas encore de course : tu construis ta base pour le ${esc(LBL())}. Ajoute la date dans Réglages dès que tu l'as choisie.</p>` : ''}
       </section>
-      ${pending ? `<div class="banner warn"><span>${pending} séance${pending > 1 ? 's' : ''} passée${pending > 1 ? 's' : ''} sans données.</span><span class="row">${gcLink('Garmin Connect')}<button class="btn small" data-a="import">Importer le CSV</button></span></div>` : ''}
+      ${un.length ? `<div class="banner warn"><span>${un.length > 1 ? un.length + ' séances passées' : 'Une séance passée'} sans sortie importée : ${un.map(x => dshort(x.s.date)).join(', ')}. ${ask.length ? `Importe-les ou dis si tu les as faites : sans réponse, elles compteront comme manquées à partir du ${fdate(ask[0].st.deadline, { weekday: 'long', day: 'numeric', month: 'long' })}.` : 'Importe-les, ou dis si tu les as faites.'}</span><span class="row"><button class="btn ghost small" data-a="history">Voir les séances</button><button class="btn small" data-a="import">Importer le CSV</button></span></div>` : ''}
       ${pause ? '' : suggCards()}
       ${E.distances(p, week.vdot).set ? '' : `<div class="banner"><span>Indique la distance de tes sorties chill et de ta sortie longue (proposé : ${km(E.distances(p, week.vdot).chill)} et ${km(E.distances(p, week.vdot).long)} km).</span><button class="btn small" data-a="distGo">Choisir</button></div>`}
       ${!week.measured ? '<div class="banner"><span>Tes allures sont estimées par défaut. Importe ton CSV ou indique un chrono récent pour les ajuster.</span></div>' : ''}
@@ -448,6 +474,12 @@
     const raceInfo = p.raceDate
       ? `<p>Course le <b>${fdate(p.raceDate)}</b>. Les ${E.cfg(p).spec} dernières semaines sont consacrées à l'allure ${esc(LBL())}${E.cfg(p).taper ? `, avec ${E.cfg(p).taper > 1 ? E.cfg(p).taper + ' semaines' : 'une semaine'} d'affûtage avant la semaine de course` : ', la dernière est allégée'}.</p>`
       : `<p>Sans date de course, le programme alterne vitesse et seuil par blocs de 4 semaines : 3 semaines de progression, puis 1 semaine allégée. Choisis ta course au moins ${E.cfg(p).spec} semaines à l'avance pour profiter de la phase spécifique.</p>`;
+    const nPast = ui.pastN || 2, past = pastWeeks(nPast).reverse();
+    const pastHtml = past.length ? `<h2 id="past">Semaines passées <span>à compléter si besoin</span></h2>
+      ${hasPast(nPast + 1) ? '<div class="actions"><button class="btn ghost small" data-a="pastMore">Voir une semaine plus ancienne</button></div>' : ''}
+      ${past.map(({ week: w, tr: tw }) => `<section class="wk past">
+        <header><span class="num">${w.idx + 1}</span><div><b>${E.PHASES[w.phase]}${w.recovery ? ' · allégée' : ''}</b><small>du ${fdate(w.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(w.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.weekKm(S.runs, w.monday))} / ${km(E.sumKm(tw.sessions))} km</span></header>
+        <ul class="list flat">${tw.sessions.map(s => sessionRow(s, tw.st[s.id], 'h' + s.id)).join('')}</ul></section>`).join('')}` : '';
     const cards = weeks.map(w => `<section class="wk">
         <header><span class="num">${w.idx + 1}</span><div><b>${E.PHASES[w.phase]}${w.recovery ? ' · allégée' : ''}</b><small>du ${fdate(w.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(w.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.sumKm(w.sessions))} km</span></header>
         <ul class="list flat">${w.sessions.map(s => sessionRow(s, { status: 'upcoming' }, 'p' + s.id)).join('')}</ul>${offLine(w)}
@@ -457,6 +489,8 @@
       <h2>Tes distances</h2>
       ${distPanel()}
       ${volumePanel(week, tr)}
+      ${pastHtml}
+      ${past.length ? '<h2>Cette semaine</h2>' : ''}
       <section class="wk current">
         <header><span class="num">${week.idx + 1}</span><div><b>Cette semaine · ${E.PHASES[week.phase]}${week.recovery ? ' · allégée' : ''}</b><small>du ${fdate(week.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(week.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.sumKm(tr.sessions))} km</span></header>
         <ul class="list flat">${tr.sessions.map(s => sessionRow(s, tr.st[s.id], 'w' + s.id)).join('')}</ul>${offLine(week)}
@@ -912,11 +946,13 @@
 
   const lapLabel = r => `${km(r.distance / 1000)} km en ${E.fmtTime(r.time).replace(/ \d+$/, '')}${r.reps ? ` · ${GarminCSV.repsLabel(r.reps)} à ${E.fp(r.reps.pace)} /km` : ''}`;
   function pendingForm() {
+    const cands = S.profile ? candidates() : [];
     return `<form id="lapdates" class="pending">
       <p class="lbl">Quel jour as-tu couru ${ui.pending.length > 1 ? 'ces séances' : 'cette séance'} ?</p>
       ${ui.pending.length > 1 ? '<small class="hint">Classées de la plus ancienne à la plus récente, d\'après leur numéro Garmin.</small>' : ''}
       ${ui.pending.map((r, i) => `<label class="field"><span>${esc(lapLabel(r))}<small class="hint"> · ${esc(r.file)}</small></span>
-        <input id="lapdate${i}" name="d${i}" type="date" max="${today()}" value="${esc(r.date || '')}" required></label>`).join('')}
+        <input id="lapdate${i}" name="d${i}" type="date" max="${today()}" value="${esc(r.date || '')}" required></label>
+        ${cands.length ? `<div class="chips pick"><small class="hint">Séances sans sortie :</small>${cands.map(c => `<button type="button" class="chip${r.date === c.date ? ' acc' : ''}" data-a="pickDate" data-id="${i}|${c.date}">${esc(dshort(c.date))} · ${fr(c.title)}</button>`).join('')}</div>` : ''}`).join('')}
       <div class="actions"><button class="btn primary" type="submit">Ajouter ${ui.pending.length > 1 ? 'ces séances' : 'cette séance'}</button><button class="btn ghost" type="button" data-a="dropPending" data-confirm="Confirmer l’annulation">Annuler</button></div>
     </form>`;
   }
@@ -1108,7 +1144,9 @@
   // ---------- événements ----------
   const findSession = id => {
     const { week, tr } = current();
-    return tr.sessions.find(s => s.id === id) || week.sessions.find(s => s.id === id);
+    const s = tr.sessions.find(x => x.id === id) || week.sessions.find(x => x.id === id);
+    if (s || !/^\d{4}-\d\d-\d\d$/.test(id || '')) return s;
+    return E.planWeek(S.profile, S.runs, E.mondayOf(id)).sessions.find(x => x.id === id); // semaine passée : l'identifiant est la date
   };
   const actions = {
     tab(id) { ui.swapFor = null; ui.pauseForm = false; ui.tab = id; ui.editing = false; ui.confirmReset = false; ui.run = null; ui.confirmDel = false; render(); scrollTo(0, 0); },
@@ -1180,6 +1218,14 @@
     testDel(id) { if (S.profile.tests) delete S.profile.tests[id]; ui.testEdit = null; save(); render(); toast('Chrono supprimé.'); },
     edit() { ui.editing = true; render(); scrollTo(0, 0); },
     cancelEdit() { ui.editing = false; render(); },
+    history() { ui.tab = 'plan'; ui.editing = false; render(); const el = $('#past'); if (el) el.scrollIntoView({ block: 'start' }); },
+    pastMore() { ui.pastN = (ui.pastN || 2) + 1; render(); },
+    pickDate(v) {
+      const [i, d] = v.split('|');
+      ui.pending.forEach((r, j) => { const el = $('#lapdate' + j); if (el && el.value) r.date = el.value; });
+      if (ui.pending[+i]) ui.pending[+i].date = d;
+      render();
+    },
     dropPending() { ui.pending = []; ui.importInfo = null; render(); },
     reset() { ui.confirmReset = true; render(); },
     syncStart() { syncStart(); },

@@ -187,6 +187,9 @@ const Engine = (() => {
      Une séance sans nouvelle n'est ni faite ni manquée : le programme continue de progresser comme prévu.
      Les sorties importées d'avant le programme servent seulement à estimer la forme et la sortie longue. */
   let refCache = { sig: '', map: new Map() };
+  // règle « pas de sortie alors qu'une plus récente est importée = manquée » : pour les séances à partir de cette date
+  // (avant, l'historique reste tel qu'il était calculé)
+  const MISS_FROM = '2026-12-07';
   function planRef(profile, runs, monday) {
     const sig = JSON.stringify(profile) + '|' + runs.length + '|' + runs.map(r => r.id).join(',');
     if (refCache.sig !== sig) refCache = { sig, map: new Map() };
@@ -203,6 +206,9 @@ const Engine = (() => {
         const ran = runs.some(r => r.date >= addDays(x.date, -1) && r.date <= addDays(x.date, 1) && r.date >= m && r.date <= addDays(m, 6));
         if ((ran && !(profile.unlink || {})[x.id]) || swaps[x.id]) done += x.km;
         else if (marks[x.id] === 'missed') missed += x.km;
+        // pas de sortie alors qu'une sortie plus récente est importée : comptée manquée
+        // (sans aucune donnée après elle, on ne sait pas : elle ne compte ni dans un sens ni dans l'autre)
+        else if (x.date >= MISS_FROM && runs.some(r => !r.manual && r.date > x.date)) missed += x.km;
       }
       const c = done + missed ? done / (done + missed) : 1;
       why = null;
@@ -899,8 +905,13 @@ const Engine = (() => {
         const d = addDays(s.date, off);
         if (!unlink[s.id] && byDate[d] && !used.has(d) && d >= week.monday && d <= end && d <= today && !sessions.some(o => o.date === d)) { hit = d; break; }
       }
-      if (hit) { used.add(hit); st[s.id] = { ...doneSt(byDate[hit]), shifted: true }; }
-      else st[s.id] = { status: coveredUntil && s.date <= coveredUntil ? 'missed' : 'pending' };
+      if (hit) { used.add(hit); st[s.id] = { ...doneSt(byDate[hit]), shifted: true }; continue; }
+      /* Pas de sortie : manquée si l'import couvre ce jour. Si une sortie plus récente est importée, on demande ;
+         sans réponse 3 jours après la fin de la semaine (le jeudi suivant), elle compte comme manquée. */
+      const later = s.date >= MISS_FROM && runs.some(r => !r.manual && r.date > s.date), deadline = addDays(week.monday, 10);
+      if (coveredUntil && s.date <= coveredUntil) st[s.id] = { status: 'missed' };
+      else if (later && today >= deadline) st[s.id] = { status: 'missed', auto: true };
+      else st[s.id] = { status: 'pending', ask: later, deadline };
     }
     // séance dure manquée : reportée sur un footing à venir, jamais collée à une autre séance dure.
     // Un report décidé est mémorisé (newMoves) pour rester valable une fois le jour passé.
