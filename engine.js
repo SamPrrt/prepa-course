@@ -1173,7 +1173,41 @@ const Engine = (() => {
     return { p, expected, target, weeks, byRace: !!(profile.raceDate && profile.raceDate > today), expectedTime: predictTime(expected, D * 1000) };
   }
 
-  return { tempoLabel, DIST, EXCLUDABLE, DISTANCES, cfg, distOf, DAYS, PHASES, iso, parse, addDays, dow, mondayOf, diffDays, vdotFrom, predictTime, pacesFor, fp, fmtTime,
+  /* Gammes et renforcement (rappels, pas de kilomètres en plus).
+     Gammes : 10 min après l'échauffement des séances dures (sauf la course elle-même).
+     Renfo : 2 courtes séances par semaine (1 en semaine allégée ou d'affûtage, aucune en semaine de course ou de test),
+     jamais la veille d'une séance dure, d'une sortie longue ou d'une course : de préférence après une sortie chill ou un jour de repos,
+     sinon juste après la séance dure (les jours faciles restent faciles). */
+  const GAMMES = { min: 10, intro: "Entre le footing d'échauffement et les accélérations, 2 fois chaque exercice sur 20 à 30 m, retour en marchant :",
+    items: ['Montées de genoux', 'Talons-fesses', 'Pas chassés (de chaque côté)', 'Foulées bondissantes', 'Pieds actifs : petits appuis rapides sur l\'avant du pied'] };
+  const RENFO = {
+    A: { min: 15, items: ['Gainage planche : 3 × 30 à 45 s', 'Pont fessier : 3 × 12 (puis sur une jambe)', 'Squats : 3 × 15', 'Montées sur pointes : 3 × 15'] },
+    B: { min: 15, items: ['Gainage latéral : 2 × 30 s par côté', 'Fentes avant : 2 × 10 par jambe', 'Chaise contre un mur : 2 × 45 s', 'Mollets sur une marche, descente lente : 2 × 12 par jambe'] },
+  };
+  function extras(profile, week) {
+    const out = { gammes: {}, renfo: {} };
+    if (!profile || profile.extras === false || !week || week.pause) return out;
+    for (const x of week.sessions) if (x.hard && x.type !== 'race') out.gammes[x.id] = true;
+    if (week.phase === 'race') return out;
+    const n = week.recovery || week.taper ? 1 : 2;
+    const at = {}; for (const x of week.sessions) at[x.date] = x;
+    const off = new Set(week.offDays || []), heavy = x => x && (x.hard || x.type === 'long');
+    const ok = d => !off.has(d) && !inPause(profile, d) && !(at[d] && (at[d].type === 'long' || at[d].type === 'race'))
+      && (dow(d) < 6 ? !heavy(at[addDays(d, 1)]) : !profile.runDays.includes(0));
+    const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(week.monday, i)).filter(ok);
+    const rank = d => !at[d] ? 1 : at[d].hard ? 2 : 0; // sortie chill, puis repos, puis après la séance dure
+    const pick = [];
+    for (const half of [[0, 1, 2, 3], [3, 4, 5, 6]]) {
+      if (pick.length >= n) break;
+      const c = days.filter(d => half.includes(dow(d)) && !pick.some(p => Math.abs(diffDays(p, d)) < 2))
+        .sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
+      if (c.length) pick.push(c[0]);
+    }
+    pick.sort().forEach((d, i) => { out.renfo[d] = i ? 'B' : 'A'; });
+    return out;
+  }
+
+  return { GAMMES, RENFO, extras, tempoLabel, DIST, EXCLUDABLE, DISTANCES, cfg, distOf, DAYS, PHASES, iso, parse, addDays, dow, mondayOf, diffDays, vdotFrom, predictTime, pacesFor, fp, fmtTime,
     kmBetween, weekKm, formAt, planRef, workKm, weekInfo, planWeek, track, verdict, preview, sumKm, capFor, regularity, chance, goalPeak, volumeInfo, suggestions, distances, nSess, PREFS, prefOf, goalProgress, lastTest, projectVdot, formTest, SPORTS, inPause, swapKm };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

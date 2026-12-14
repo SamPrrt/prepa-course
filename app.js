@@ -91,6 +91,7 @@
     if (db && !uid) ui.note = 'Connecte-toi à claude.ai pour retrouver ton programme sur tous tes appareils. En attendant, il reste dans ce navigateur.';
     ui.loading = false; render();
     if (sc) syncNow(); else backupNow();
+    pushSoon();
   }
   // ---------- synchronisation entre appareils ----------
   /* Facultative : un code secret relie les appareils de la même personne. Le programme est chiffré sur l'appareil
@@ -110,6 +111,7 @@
       S.mtime = Date.now();
       if (sc) { sc.dirty = true; saveSc(); clearTimeout(pushT); pushT = setTimeout(syncNow, 1500); }
     }
+    pushSoon();
     return store.save(S);
   };
   /* Version reçue de l'autre appareil : reprise telle quelle si rien n'a changé ici, sinon fusion. */
@@ -235,6 +237,96 @@
     if (!bk || !bk.at || bk.noted || bk.off || sc) return '';
     return `<div class="banner"><span>Ton programme est maintenant sauvegardé chaque mois, chiffré. Note ton code de récupération, il te servira si tu changes de téléphone : <b class="synccode">${Sync.fmt(bk.code)}</b></span>
       <span class="row">${navigator.clipboard ? '<button class="btn ghost small" data-a="bkCopy">Copier</button>' : ''}<button class="btn small" data-a="bkNoted">C’est noté</button></span></div>`;
+  }
+
+  // ---------- rappels du matin (notifications) ----------
+  /* Sur l'appli installable seulement (sur iPhone : ajoutée à l'écran d'accueil et ouverte depuis l'icône, iOS 16.4 ou plus).
+     Le serveur (/api/push) garde les textes des rappels des 3 prochaines semaines, mis à jour à chaque ouverture de l'appli :
+     pas besoin de l'ouvrir chaque jour. Il ne reçoit que ces textes, l'heure choisie et le fuseau horaire. */
+  const PK = 'prepa5k.push', PAPI = '/api/push', JSONH = { 'content-type': 'application/json' };
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const PUSH_OK = SYNC_OK && 'serviceWorker' in navigator && 'PushManager' in window && typeof Notification !== 'undefined';
+  let pc = null; try { pc = PUSH_OK ? JSON.parse(localStorage.getItem(PK)) : null; } catch { pc = null; }
+  const savePc = () => { try { if (pc) localStorage.setItem(PK, JSON.stringify(pc)); else localStorage.removeItem(PK); } catch { /* rien */ } };
+  const swReg = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error('sw')), 5000))]);
+  const unb64u = x => { x = x.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(x + '='.repeat((4 - x.length % 4) % 4)), c => c.charCodeAt(0)); };
+  const plain = x => String(x).replace(/(\d)\.(\d)/g, '$1,$2');
+  const strHash = x => { let h = 5381; for (let i = 0; i < x.length; i++) h = (h * 33 + x.charCodeAt(i)) | 0; return h; };
+  /* Texte des rappels, d'aujourd'hui à J+20 : séance du jour, gammes, renfo. */
+  function reminders() {
+    const p = S.profile, t = today(), end = E.addDays(t, 20), out = {};
+    if (!p) return out;
+    for (let m = E.mondayOf(t); m <= end; m = E.addDays(m, 7)) {
+      const w = E.planWeek(p, S.runs, m), tr = E.track(p, S.runs, w, t, S.coveredUntil), x = E.extras(p, w);
+      for (let i = 0; i < 7; i++) {
+        const d = E.addDays(m, i);
+        if (d < t || d > end || E.inPause(p, d)) continue;
+        const ss = tr.sessions.find(z => z.date === d && !z.skipped && !['moved', 'done', 'claimed', 'missed', 'replaced'].includes((tr.st[z.id] || {}).status));
+        const rk = x.renfo[d], R = rk && E.RENFO[rk];
+        if (ss && ss.type === 'race') out[d] = { title: `Jour de course : ${plain(p.raceName || LBL())}`, body: 'Échauffe-toi bien, pars prudemment, et profite. Bonne course !' };
+        else if (ss) out[d] = { title: `Aujourd'hui : ${plain(ss.title)}`, body: [`${km(ss.km)} km · environ ${dur(ss)}`, x.gammes[ss.id] ? `gammes ${E.GAMMES.min} min après l'échauffement` : '', R ? `renfo ${R.min} min après la séance` : ''].filter(Boolean).join(' · ') };
+        else if (R) out[d] = { title: `Renfo du jour (${R.min} min)`, body: R.items.join(' · ') };
+      }
+    }
+    return out;
+  }
+  async function subscribe(reg) {
+    const r = await fetch(PAPI, { cache: 'no-store' });
+    if (!r.ok) throw new Error('push ' + r.status);
+    return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u((await r.json()).key) });
+  }
+  /* Envoie les rappels au serveur s'ils ont changé (ou au moins tous les 3 jours, pour garder 3 semaines d'avance). */
+  async function pushUpload(force) {
+    if (!pc || !pc.on || !PUSH_OK || !S.profile) return;
+    try {
+      if (Notification.permission !== 'granted') { pc.err = 'perm'; savePc(); return; }
+      const reg = await swReg();
+      const sub = (await reg.pushManager.getSubscription()) || await subscribe(reg);
+      const body = { sub: sub.toJSON(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Paris', hour: pc.hour, days: reminders() };
+      const h = strHash(JSON.stringify(body));
+      if (!force && h === pc.sig && Date.now() - (pc.at || 0) < 3 * 864e5) return;
+      const r = await fetch(PAPI, { method: 'PUT', headers: JSONH, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error('push ' + r.status);
+      pc.sig = h; pc.at = Date.now(); pc.err = null; savePc();
+      return sub;
+    } catch (e) { if (pc) { pc.err = 'net'; savePc(); } if (force) throw e; }
+  }
+  let remT = null;
+  const pushSoon = () => { if (pc && pc.on) { clearTimeout(remT); remT = setTimeout(() => pushUpload(false), 1500); } };
+  async function pushOn() {
+    if (!PUSH_OK) return;
+    const perm = await Notification.requestPermission(); // tout de suite, pendant le geste (exigé sur iPhone)
+    if (perm !== 'granted') { toast(perm === 'denied' ? 'Notifications refusées. Autorise-les pour cette appli dans les réglages du téléphone, puis réessaie.' : 'Notifications non autorisées.'); return; }
+    ui.pushBusy = true; render();
+    try {
+      pc = { on: true, hour: (pc && pc.hour) || 7 }; savePc();
+      const sub = await pushUpload(true);
+      await fetch(PAPI + '?test', { method: 'POST', headers: JSONH, body: JSON.stringify({ sub: sub.toJSON() }) });
+      toast('Rappels activés : une notification d’essai arrive.');
+    } catch { pc = null; savePc(); toast('Activation impossible pour l’instant. Vérifie ta connexion et réessaie.'); }
+    finally { ui.pushBusy = false; render(); }
+  }
+  async function pushOff() {
+    try {
+      const reg = await swReg(), sub = await reg.pushManager.getSubscription();
+      if (sub) { await fetch(PAPI, { method: 'DELETE', headers: JSONH, body: JSON.stringify({ sub: sub.toJSON() }) }); await sub.unsubscribe(); }
+    } catch { /* rien */ }
+    pc = null; savePc(); render(); toast('Rappels désactivés.');
+  }
+  function remindPanel() {
+    const p = S.profile, on = p.extras !== false;
+    const xtra = `<label class="checkline"><input type="checkbox" data-a="extrasToggle" ${on ? 'checked' : ''}><span><b>Gammes et renforcement</b><small>Gammes (10 min) après l'échauffement des séances dures, et 2 courtes séances de renfo par semaine (15 min, sans matériel), indiquées dans le programme.</small></span></label>`;
+    let push;
+    if (!SYNC_OK) push = '';
+    else if (!PUSH_OK) push = `<p class="hint">${isIOS && !standalone() ? 'Pour recevoir chaque matin ta séance du jour : ajoute l’appli à l’écran d’accueil (bouton Partager, puis « Sur l’écran d’accueil »), ouvre-la depuis son icône, puis reviens ici.' : 'Ce navigateur ne permet pas les notifications. Installe l’appli sur ton écran d’accueil pour recevoir ta séance du jour chaque matin.'}</p>`;
+    else if (!pc || !pc.on) push = `<p>Reçois chaque matin une notification avec ta séance du jour${on ? ', les gammes et le renfo' : ''}. Pas besoin d’ouvrir l’appli chaque jour : les 3 prochaines semaines sont prévues d’avance.</p>
+      <div class="actions"><button class="btn" data-a="pushOn" ${ui.pushBusy ? 'disabled' : ''}>${ui.pushBusy ? 'Activation…' : 'Activer les rappels'}</button></div>`;
+    else push = `<p><b>Rappels activés</b> chaque jour à <select id="pushhour" aria-label="Heure du rappel">${Array.from({ length: 17 }, (_, i) => i + 5).map(h => `<option value="${h}" ${h === pc.hour ? 'selected' : ''}>${h} h</option>`).join('')}</select>, les jours où il y a quelque chose de prévu.</p>
+      ${pc.err === 'perm' ? '<p class="hint warn">Les notifications ne sont plus autorisées pour cette appli : réactive-les dans les réglages du téléphone.</p>' : pc.err ? '<p class="hint warn">Mise à jour des rappels impossible pour l’instant : nouvel essai à la prochaine ouverture.</p>' : ''}
+      <p class="hint">Le serveur de l’appli garde seulement les textes des rappels des 3 prochaines semaines (titres des séances, renfo, gammes) ; ils se mettent à jour quand tu ouvres l’appli.</p>
+      <div class="actions"><button class="btn ghost small" data-a="pushTest">Envoyer un essai</button><button class="btn ghost small" data-a="pushOff">Désactiver</button></div>`;
+    return `<h2>Rappels</h2><div class="panel">${xtra}${push ? '<hr class="sep">' + push : ''}</div>`;
   }
 
   // ---------- sauvegarde / restauration par fichier ----------
@@ -449,6 +541,15 @@
     return '';
   }
 
+  const gammesOf = s => S.profile && S.profile.extras !== false && s.hard && s.type !== 'race';
+  const gammesBox = s => !gammesOf(s) ? '' : `<details class="xtra"><summary>Gammes · ${E.GAMMES.min} min après l'échauffement</summary><p>${esc(E.GAMMES.intro)}</p><ul>${E.GAMMES.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></details>`;
+  function renfoCard(k, afterRun) {
+    const R = E.RENFO[k];
+    return `<article class="session z-rest"><header><span class="zone">Renfo</span></header><h3>Renforcement · ${R.min} min</h3>
+      <ul class="xlist">${R.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>
+      <p class="meta">Sans matériel. ${afterRun ? 'Après ta séance, ou plus tard dans la journée.' : 'À n’importe quel moment de la journée.'} Bien gainé, sans aller jusqu’à l’épuisement.</p></article>`;
+  }
+  const renfoLine = w => { const r = Object.keys(E.extras(S.profile, w).renfo); return r.length ? `<p class="offline">Renfo ${E.RENFO.A.min} min : ${r.map(d => fdate(d, { weekday: 'short', day: 'numeric' }).replace('.', '')).join(', ')}</p>` : ''; };
   function sessionCard(s, st, big) {
     return `<article class="session z-${s.type}${big ? ' big' : ''}">
       <header><span class="zone">${TYPES[s.type]}</span>${statusChip(st)}</header>
@@ -456,6 +557,7 @@
       <p class="meta">${big ? fdate(s.date) + ' · ' : ''}${km(s.km)} km · environ ${dur(s)}</p>
       ${s.note ? `<p class="note">${fr(s.note)}</p>` : ''}
       ${steps(s)}
+      ${gammesBox(s)}
       ${resultBlock(s, st)}
     </article>`;
   }
@@ -469,7 +571,7 @@
         <span class="what"><b>${fr(s.title)}</b><small>${km(s.km)} km · ${dur(s)}</small></span>
         ${statusChip(st)}
       </button>
-      ${open ? `<div class="sbody">${s.note ? `<p class="note">${fr(s.note)}</p>` : ''}${steps(s)}${resultBlock(s, st)}</div>` : ''}
+      ${open ? `<div class="sbody">${s.note ? `<p class="note">${fr(s.note)}</p>` : ''}${steps(s)}${gammesBox(s)}${resultBlock(s, st)}</div>` : ''}
     </li>`;
   }
 
@@ -501,7 +603,7 @@
       ${E.distances(p, week.vdot).set ? '' : `<div class="banner"><span>Indique la distance de tes sorties chill et de ta sortie longue (proposé : ${km(E.distances(p, week.vdot).chill)} et ${km(E.distances(p, week.vdot).long)} km).</span><button class="btn small" data-a="distGo">Choisir</button></div>`}
       ${!week.measured ? '<div class="banner"><span>Tes allures sont estimées par défaut. Importe ton CSV ou indique un chrono récent pour les ajuster.</span></div>' : ''}
       <h2>Séance du jour <span>${fdate(t, { weekday: 'long', day: 'numeric', month: 'long' })}</span></h2>
-      ${pause ? pausePanel(pause) : ts ? sessionCard(ts, tr.st[ts.id], false) : `<article class="session z-rest big"><header><span class="zone">Repos</span></header><h3>Pas de séance aujourd'hui</h3><p class="meta">La récupération fait partie de l'entraînement.</p></article>`}
+      ${pause ? pausePanel(pause) : ts ? sessionCard(ts, tr.st[ts.id], false) + (E.extras(p, week).renfo[t] ? renfoCard(E.extras(p, week).renfo[t], true) : '') : E.extras(p, week).renfo[t] ? renfoCard(E.extras(p, week).renfo[t], false) : `<article class="session z-rest big"><header><span class="zone">Repos</span></header><h3>Pas de séance aujourd'hui</h3><p class="meta">La récupération fait partie de l'entraînement.</p></article>`}
       ${next ? `<h2>Ensuite</h2><button class="nextup z-${next.type}" data-a="tab" data-id="plan"><span class="lane"></span><span class="what"><b>${fr(next.title)}</b><small>${fdate(next.date, { weekday: 'long', day: 'numeric', month: 'short' })} · ${km(next.km)} km · ${dur(next)}</small></span><span class="go" aria-hidden="true">›</span></button>` : ''}
       ${notes.length ? `<h2>Ajustements</h2><div class="panel">${notes.map(n => `<p class="adj">${fr(n)}</p>`).join('')}</div>` : ''}
       ${pause ? '' : pauseBox()}`;
@@ -549,7 +651,7 @@
         <ul class="list flat">${tw.sessions.map(s => sessionRow(s, tw.st[s.id], 'h' + s.id)).join('')}</ul></section>`).join('')}` : '';
     const cards = weeks.map(w => `<section class="wk">
         <header><span class="num">${w.idx + 1}</span><div><b>${phaseName(w)}${w.recovery ? ' · allégée' : w.hard ? ' · soutenue' : ''}${cycTag(w)}</b><small>du ${fdate(w.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(w.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.sumKm(w.sessions))} km</span></header>
-        ${modeRow(w)}<ul class="list flat">${w.sessions.map(s => sessionRow(s, { status: 'upcoming' }, 'p' + s.id)).join('')}</ul>${offLine(w)}
+        ${modeRow(w)}<ul class="list flat">${w.sessions.map(s => sessionRow(s, { status: 'upcoming' }, 'p' + s.id)).join('')}</ul>${offLine(w)}${renfoLine(w)}
       </section>`).join('');
     return `<h1>Programme</h1>
       ${suggCards()}
@@ -560,7 +662,7 @@
       ${past.length ? '<h2>Cette semaine</h2>' : ''}
       <section class="wk current">
         <header><span class="num">${week.idx + 1}</span><div><b>Cette semaine · ${phaseName(week)}${week.recovery ? ' · allégée' : week.hard ? ' · soutenue' : ''}${cycTag(week)}</b><small>du ${fdate(week.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(week.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.sumKm(tr.sessions))} km</span></header>
-        ${modeRow(week)}<ul class="list flat">${tr.sessions.map(s => sessionRow(s, tr.st[s.id], 'w' + s.id)).join('')}</ul>${offLine(week)}
+        ${modeRow(week)}<ul class="list flat">${tr.sessions.map(s => sessionRow(s, tr.st[s.id], 'w' + s.id)).join('')}</ul>${offLine(week)}${renfoLine(week)}
       </section>
       <h2>Les 2 semaines suivantes <span>provisoires</span></h2>
       ${cards || '<p class="hint">Ta course est passée. Mets à jour ton objectif dans Réglages.</p>'}
@@ -967,6 +1069,7 @@
         ${p.goalTime ? `<tr><td>Objectif</td><td>${E.fmtTime(p.goalTime)}</td></tr>` : ''}
         <tr><td>Début</td><td>${fdate(p.start, { day: 'numeric', month: 'long' })}</td></tr>
       </table><div class="actions"><button class="btn" data-a="edit">Modifier</button></div></div>
+      ${remindPanel()}
       ${backupPanel()}
       ${syncPanel()}
       <h2>Données</h2>
@@ -1290,6 +1393,17 @@
     edit() { ui.editing = true; render(); scrollTo(0, 0); },
     cancelEdit() { ui.editing = false; render(); },
     bkShow() { ui.bkShow = !ui.bkShow; render(); },
+    pushOn() { pushOn(); },
+    pushOff() { pushOff(); },
+    async pushTest() {
+      try {
+        const sub = await (await swReg()).pushManager.getSubscription(); if (!sub) throw new Error('sub');
+        await pushUpload(true);
+        const r = await fetch(PAPI + '?test', { method: 'POST', headers: JSONH, body: JSON.stringify({ sub: sub.toJSON() }) });
+        toast(r.ok ? 'Notification d’essai envoyée.' : 'Envoi impossible : désactive puis réactive les rappels.');
+      } catch { toast('Envoi impossible pour l’instant.'); }
+    },
+    extrasToggle() { S.profile.extras = S.profile.extras === false; save(); render(); },
     async bkCopy() { try { await navigator.clipboard.writeText(Sync.fmt(bk.code)); toast('Code copié.'); } catch { toast('Copie impossible : recopie le code à la main.'); } },
     bkNow() { backupNow(true); },
     bkNoted() { if (bk) { bk.noted = true; saveBk(); } render(); },
@@ -1407,6 +1521,10 @@
     if (wantSync) { syncStart().then(() => { const h = document.getElementById('syncsec'); if (h) h.scrollIntoView({ block: 'start' }); }); return; }
     toast(first ? 'Programme créé. Première séance ci-dessous.' : 'Programme recalculé.');
   });
+  document.addEventListener('change', e => {
+    if (e.target.id !== 'pushhour' || !pc) return;
+    pc.hour = +e.target.value; savePc(); pushUpload(true).then(() => toast(`Rappel chaque jour à ${pc.hour} h.`)).catch(() => toast('Changement impossible pour l’instant.'));
+  });
   ['dragover', 'dragenter'].forEach(t => document.addEventListener(t, e => { const d = e.target.closest && e.target.closest('#drop'); if (d) { e.preventDefault(); d.classList.add('over'); } }));
   document.addEventListener('dragleave', e => { const d = e.target.closest && e.target.closest('#drop'); if (d) d.classList.remove('over'); });
   document.addEventListener('drop', e => { const d = e.target.closest && e.target.closest('#drop'); if (d) { e.preventDefault(); d.classList.remove('over'); importFiles(e.dataTransfer.files); } });
@@ -1421,7 +1539,7 @@
   document.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse') return; const el = e.target.closest && e.target.closest('[data-tip]'); showTip(el, e.clientX, e.clientY); });
   document.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') return; const el = e.target.closest && e.target.closest('[data-tip]'); showTip(el, e.clientX, e.clientY); });
   addEventListener('scroll', () => showTip(null), { passive: true });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (S.profile) render(); if (sc) syncNow(); else backupNow(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (S.profile) render(); if (sc) syncNow(); else backupNow(); pushSoon(); } });
   addEventListener('online', () => { if (sc) syncNow(); });
   /* Synchro continue : au retour sur la fenêtre (ordinateur), et toutes les 20 s tant que l'appli est affichée. */
   addEventListener('focus', () => { if (sc) syncNow(); });
