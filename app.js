@@ -90,7 +90,7 @@
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch { /* rien */ }
     if (db && !uid) ui.note = 'Connecte-toi à claude.ai pour retrouver ton programme sur tous tes appareils. En attendant, il reste dans ce navigateur.';
     ui.loading = false; render();
-    if (sc) syncNow();
+    if (sc) syncNow(); else backupNow();
   }
   // ---------- synchronisation entre appareils ----------
   /* Facultative : un code secret relie les appareils de la même personne. Le programme est chiffré sur l'appareil
@@ -154,7 +154,9 @@
     return run.finally(() => { const again = run.again; busy = null; if (!ui.loading) render(); if (again) syncNow(); });
   }
   async function syncStart() {
-    sc = { code: Sync.newCode(), ver: 0, dirty: true }; keyP = null; saveSc(); ui.syncInfo = null; ui.syncBusy = true; render();
+    const reuse = bk && !bk.off ? bk : null; // un seul code : celui de la sauvegarde automatique devient celui de la synchronisation
+    sc = { code: reuse ? reuse.code : Sync.newCode(), ver: reuse ? reuse.ver : 0, dirty: true }; keyP = null; saveSc();
+    bk = null; saveBk(); ui.syncInfo = null; ui.syncBusy = true; render();
     await syncNow();
     ui.syncBusy = false;
     if (sc && sc.ver > 0) { ui.syncShow = true; toast(S.profile && S.profile.created === today() && !S.runs.length ? 'Programme créé et synchronisation activée : saisis ton code sur ton autre appareil.' : 'Synchronisation activée. Saisis ton code sur ton autre appareil.'); }
@@ -188,6 +190,51 @@
       syncOff(); toast('Copie en ligne supprimée. Ton programme reste sur cet appareil.');
     } catch { toast('Suppression impossible pour l’instant.'); }
     render();
+  }
+
+  // ---------- sauvegarde automatique chiffrée (chaque mois) ----------
+  /* Sans synchronisation : une copie chiffrée du programme est déposée sur le serveur de l'appli au moins une fois par mois,
+     avec un code de récupération gardé sur l'appareil (même chiffrement que la synchronisation : le serveur ne peut rien lire).
+     Sur un nouveau téléphone : « J'ai déjà un code ». Avec la synchronisation, la copie en ligne est déjà à jour. */
+  const BK = 'prepa5k.backup', MONTH = 30 * 864e5;
+  let bk = null; try { bk = SYNC_OK ? JSON.parse(localStorage.getItem(BK)) : null; } catch { bk = null; }
+  const saveBk = () => { try { if (bk) localStorage.setItem(BK, JSON.stringify(bk)); else localStorage.removeItem(BK); } catch { /* rien */ } };
+  let bkBusy = false;
+  async function backupNow(force) {
+    if (!syncable() || sc || !S.profile || bkBusy || (bk && bk.off)) return;
+    if (!force && bk && bk.at && Date.now() - bk.at < MONTH) return;
+    bkBusy = true;
+    let again = false;
+    try {
+      if (!bk) { bk = { code: Sync.newCode(), ver: 0, noted: false }; saveBk(); }
+      const { id, key } = await Sync.keys(bk.code);
+      const res = await fetch(API, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, base: bk.ver, data: await Sync.seal(key, S) }) });
+      if (res.ok) { bk.ver = (await res.json()).ver; bk.at = Date.now(); bk.err = null; saveBk(); if (force) toast('Sauvegarde faite.'); }
+      else if (res.status === 409) { bk.off = 'used'; saveBk(); } // le code sert maintenant à la synchronisation d'un autre appareil
+      else if (res.status === 404 && bk.ver > 0) { bk.ver = 0; saveBk(); again = true; } // copie supprimée : on la refait
+      else throw new Error('backup ' + res.status);
+    } catch {
+      if (bk) { bk.err = Date.now(); saveBk(); }
+      if (force) toast('Sauvegarde impossible pour l’instant. Vérifie ta connexion.');
+    } finally { bkBusy = false; if (!ui.loading) render(); }
+    if (again) return backupNow(true);
+  }
+  function backupPanel() {
+    if (!syncable() || sc || !S.profile) return '';
+    const when = bk && bk.at ? `Dernière sauvegarde le ${new Date(bk.at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}.` : bk && bk.err ? 'Pas encore pu sauvegarder : nouvel essai à la prochaine ouverture.' : 'Première sauvegarde en cours…';
+    if (bk && bk.off === 'user') return `<h2>Sauvegarde automatique</h2><div class="panel"><p class="hint">Désactivée : ton programme n'est gardé que sur cet appareil. Pense à faire une sauvegarde par fichier de temps en temps.</p><div class="actions"><button class="btn ghost small" data-a="bkOn">Réactiver</button></div></div>`;
+    if (bk && bk.off) return `<h2>Sauvegarde automatique</h2><div class="panel"><p class="hint">Ton code de sauvegarde sert maintenant à synchroniser un autre appareil : la copie en ligne est tenue à jour depuis là-bas.</p></div>`;
+    return `<h2>Sauvegarde automatique</h2><div class="panel">
+      <p>Chaque mois, ton programme est sauvegardé, chiffré, sur le serveur de l’appli. ${when}</p>
+      ${bk ? `<p class="hint">Code de récupération : <b class="synccode">${ui.bkShow ? Sync.fmt(bk.code) : '••••-••••-••••-••••'}</b></p>
+      <div class="actions"><button class="btn ghost small" data-a="bkShow">${ui.bkShow ? 'Masquer le code' : 'Afficher le code'}</button>${ui.bkShow && navigator.clipboard ? '<button class="btn ghost small" data-a="bkCopy">Copier</button>' : ''}<button class="btn ghost small" data-a="bkNow" ${bkBusy ? 'disabled' : ''}>Sauvegarder maintenant</button></div>
+      <p class="hint">Nouveau téléphone : ouvre l’appli, puis « J’ai déjà un code ». Garde ce code (une note, ton gestionnaire de mots de passe) : sans lui, personne ne peut lire ta sauvegarde, pas même nous.</p>
+      <div class="actions"><button class="btn ghost small danger-text" data-a="bkOff" data-confirm="Confirmer : supprimer la copie en ligne">Désactiver</button></div>` : ''}</div>`;
+  }
+  function backupAsk() {
+    if (!bk || !bk.at || bk.noted || bk.off || sc) return '';
+    return `<div class="banner"><span>Ton programme est maintenant sauvegardé chaque mois, chiffré. Note ton code de récupération, il te servira si tu changes de téléphone : <b class="synccode">${Sync.fmt(bk.code)}</b></span>
+      <span class="row">${navigator.clipboard ? '<button class="btn ghost small" data-a="bkCopy">Copier</button>' : ''}<button class="btn small" data-a="bkNoted">C’est noté</button></span></div>`;
   }
 
   // ---------- sauvegarde / restauration par fichier ----------
@@ -448,6 +495,7 @@
         ${race === null ? `<p class="sub">Pas encore de course : tu construis ta base pour le ${esc(LBL())}. Ajoute la date dans Réglages dès que tu l'as choisie.</p>` : ''}
       </section>
       ${un.length ? `<div class="banner warn"><span>${un.length > 1 ? un.length + ' séances passées' : 'Une séance passée'} sans sortie importée : ${un.map(x => dshort(x.s.date)).join(', ')}. ${ask.length ? `Importe-les ou dis si tu les as faites : sans réponse, elles compteront comme manquées à partir du ${fdate(ask[0].st.deadline, { weekday: 'long', day: 'numeric', month: 'long' })}.` : 'Importe-les, ou dis si tu les as faites.'}</span><span class="row"><button class="btn ghost small" data-a="history">Voir les séances</button><button class="btn small" data-a="import">Importer le CSV</button></span></div>` : ''}
+      ${backupAsk()}
       ${pause ? '' : modeAsk(week, t)}
       ${pause ? '' : suggCards()}
       ${E.distances(p, week.vdot).set ? '' : `<div class="banner"><span>Indique la distance de tes sorties chill et de ta sortie longue (proposé : ${km(E.distances(p, week.vdot).chill)} et ${km(E.distances(p, week.vdot).long)} km).</span><button class="btn small" data-a="distGo">Choisir</button></div>`}
@@ -919,6 +967,7 @@
         ${p.goalTime ? `<tr><td>Objectif</td><td>${E.fmtTime(p.goalTime)}</td></tr>` : ''}
         <tr><td>Début</td><td>${fdate(p.start, { day: 'numeric', month: 'long' })}</td></tr>
       </table><div class="actions"><button class="btn" data-a="edit">Modifier</button></div></div>
+      ${backupPanel()}
       ${syncPanel()}
       <h2>Données</h2>
       <div class="panel"><p class="hint">${sc ? 'Ton programme est enregistré sur cet appareil et synchronisé, chiffré, avec tes autres appareils. Une sauvegarde de temps en temps reste une bonne idée.' : ui.mode === 'cloud' ? 'Ton programme est enregistré dans ton espace personnel sur claude.ai : tu le retrouves sur ton téléphone comme sur ton ordinateur. Chaque personne qui ouvre cette page a son propre programme, et personne d\'autre ne peut lire le tien, pas même la personne qui a partagé le lien.' : 'Ton programme est enregistré <b>uniquement sur cet appareil</b> : personne d’autre n’y a accès. Fais une sauvegarde de temps en temps, et avant de changer de téléphone.'}</p>
@@ -1145,7 +1194,7 @@
         ${movedBanner()}
         <section class="intro"><h1>Ton programme de course commence aujourd'hui</h1>
           <p>Choisis ta distance (5 km, 10 km, semi ou marathon), ton objectif et tes disponibilités. Le programme démarre tout de suite et s'ajuste chaque fois que tu importes tes séances Garmin. La date de course s'ajoute quand tu l'as choisie.</p></section>
-        <div class="panel restorebox"><p><b>Tu as déjà un programme ?</b> Reprends-le avec ton fichier de sauvegarde${syncable() ? ', ou relie cet appareil avec ton code de synchronisation' : ''}.</p><div class="actions">${restoreBtn('Restaurer une sauvegarde', 'btn ghost small')}</div>${syncable() ? syncJoinForm() : ''}</div>
+        <div class="panel restorebox"><p><b>Tu as déjà un programme ?</b> Reprends-le avec ton fichier de sauvegarde${syncable() ? ', ou avec ton code de récupération ou de synchronisation' : ''}.</p><div class="actions">${restoreBtn('Restaurer une sauvegarde', 'btn ghost small')}</div>${syncable() ? syncJoinForm() : ''}</div>
         ${profileForm(true)}
         <h2>Tes séances Garmin (conseillé)</h2>
         <div class="panel">${importHelp()}<p class="hint">Importer d'abord 2 ou 3 mois de sorties permet de partir de ton vrai niveau.</p></div>
@@ -1240,6 +1289,18 @@
     testDel(id) { if (S.profile.tests) delete S.profile.tests[id]; ui.testEdit = null; save(); render(); toast('Chrono supprimé.'); },
     edit() { ui.editing = true; render(); scrollTo(0, 0); },
     cancelEdit() { ui.editing = false; render(); },
+    bkShow() { ui.bkShow = !ui.bkShow; render(); },
+    async bkCopy() { try { await navigator.clipboard.writeText(Sync.fmt(bk.code)); toast('Code copié.'); } catch { toast('Copie impossible : recopie le code à la main.'); } },
+    bkNow() { backupNow(true); },
+    bkNoted() { if (bk) { bk.noted = true; saveBk(); } render(); },
+    async bkOff() {
+      try {
+        if (bk && bk.code && bk.ver > 0) { const { id } = await Sync.keys(bk.code); const r = await fetch(API + '?id=' + id, { method: 'DELETE' }); if (!r.ok) throw new Error('backup ' + r.status); }
+        bk = { off: 'user' }; saveBk(); toast('Sauvegarde automatique désactivée, copie en ligne supprimée.');
+      } catch { toast('Suppression impossible pour l’instant. Vérifie ta connexion.'); }
+      render();
+    },
+    bkOn() { bk = null; saveBk(); backupNow(true); },
     weekMode(v) {
       const [m, k] = v.split('|'); if (!['light', 'normal', 'hard'].includes(k)) return;
       S.profile.weekMode = Object.assign(S.profile.weekMode || {}, { [m]: k });
@@ -1360,7 +1421,7 @@
   document.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse') return; const el = e.target.closest && e.target.closest('[data-tip]'); showTip(el, e.clientX, e.clientY); });
   document.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') return; const el = e.target.closest && e.target.closest('[data-tip]'); showTip(el, e.clientX, e.clientY); });
   addEventListener('scroll', () => showTip(null), { passive: true });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (S.profile) render(); if (sc) syncNow(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (S.profile) render(); if (sc) syncNow(); else backupNow(); } });
   addEventListener('online', () => { if (sc) syncNow(); });
   /* Synchro continue : au retour sur la fenêtre (ordinateur), et toutes les 20 s tant que l'appli est affichée. */
   addEventListener('focus', () => { if (sc) syncNow(); });
