@@ -302,6 +302,15 @@
     return [{ week, tr }, ...pastWeeks(3)].flatMap(x => x.tr.sessions.filter(s => s.date <= t && !s.skipped && ['pending', 'missed', 'today'].includes(x.tr.st[s.id].status)))
       .sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 8);
   }
+  const phaseName = w => w.cyc && w.cyc.test ? 'Semaine de test' : E.PHASES[w.phase];
+  const cycTag = w => w.cyc ? ` · cycle ${w.cyc.n}, semaine ${w.cyc.w + 1}/8` : '';
+  /* Type de semaine : allégée (proposée au rythme prévu), normale ou soutenue, au choix du coureur. */
+  function modeRow(w) {
+    if (!w.can) return '';
+    const cur = w.recovery ? 'light' : w.hard ? 'hard' : 'normal';
+    return `<div class="wmode"><span class="lbl">Semaine</span><div class="seg">${[['light', 'Allégée'], ['normal', 'Normale'], ['hard', 'Soutenue']].map(([k, l]) =>
+      `<button class="${cur === k ? 'on' : ''}" data-a="weekMode" data-id="${w.monday}|${k}" aria-pressed="${cur === k}">${l}</button>`).join('')}</div>${w.proposed && !w.mode ? '<small class="hint">Allégée proposée</small>' : ''}</div>`;
+  }
   const dshort = d => fdate(d, { weekday: 'short', day: 'numeric', month: 'short' }).replace(/\./g, '');
 
   // ---------- composants ----------
@@ -430,7 +439,7 @@
     const pause = E.inPause(p, t);
     return `
       <section class="hero">
-        <div class="eyebrow">Semaine ${week.idx + 1} · ${E.PHASES[week.phase]}${week.recovery ? ' · allégée' : ''}</div>
+        <div class="eyebrow">Semaine ${week.idx + 1} · ${phaseName(week)}${week.recovery ? ' · allégée' : week.hard ? ' · soutenue' : ''}${cycTag(week)}</div>
         <div class="bigline">
           <div class="count">${race !== null ? (race === 0 ? 'Jour J' : 'J-' + race) : km(done)}<small>${race !== null ? esc(p.raceName || 'ta course') : 'km cette semaine'}</small></div>
           <div class="kmbar"><div class="track"><i style="width:${Math.min(100, planned ? done / planned * 100 : 0)}%"></i></div><span>${km(done)} / ${km(planned)} km prévus</span></div>
@@ -439,6 +448,7 @@
         ${race === null ? `<p class="sub">Pas encore de course : tu construis ta base pour le ${esc(LBL())}. Ajoute la date dans Réglages dès que tu l'as choisie.</p>` : ''}
       </section>
       ${un.length ? `<div class="banner warn"><span>${un.length > 1 ? un.length + ' séances passées' : 'Une séance passée'} sans sortie importée : ${un.map(x => dshort(x.s.date)).join(', ')}. ${ask.length ? `Importe-les ou dis si tu les as faites : sans réponse, elles compteront comme manquées à partir du ${fdate(ask[0].st.deadline, { weekday: 'long', day: 'numeric', month: 'long' })}.` : 'Importe-les, ou dis si tu les as faites.'}</span><span class="row"><button class="btn ghost small" data-a="history">Voir les séances</button><button class="btn small" data-a="import">Importer le CSV</button></span></div>` : ''}
+      ${pause ? '' : modeAsk(week, t)}
       ${pause ? '' : suggCards()}
       ${E.distances(p, week.vdot).set ? '' : `<div class="banner"><span>Indique la distance de tes sorties chill et de ta sortie longue (proposé : ${km(E.distances(p, week.vdot).chill)} et ${km(E.distances(p, week.vdot).long)} km).</span><button class="btn small" data-a="distGo">Choisir</button></div>`}
       ${!week.measured ? '<div class="banner"><span>Tes allures sont estimées par défaut. Importe ton CSV ou indique un chrono récent pour les ajuster.</span></div>' : ''}
@@ -447,6 +457,15 @@
       ${next ? `<h2>Ensuite</h2><button class="nextup z-${next.type}" data-a="tab" data-id="plan"><span class="lane"></span><span class="what"><b>${fr(next.title)}</b><small>${fdate(next.date, { weekday: 'long', day: 'numeric', month: 'short' })} · ${km(next.km)} km · ${dur(next)}</small></span><span class="go" aria-hidden="true">›</span></button>` : ''}
       ${notes.length ? `<h2>Ajustements</h2><div class="panel">${notes.map(n => `<p class="adj">${fr(n)}</p>`).join('')}</div>` : ''}
       ${pause ? '' : pauseBox()}`;
+  }
+  /* Semaine allégée proposée et sans réponse : la semaine en cours, ou la suivante à partir du jeudi. */
+  function modeAsk(week, t) {
+    const nx = E.dow(t) >= 3 ? E.planWeek(S.profile, S.runs, E.addDays(week.monday, 7)) : null;
+    const w = week.can && week.proposed && !week.mode ? week : nx && nx.can && nx.proposed && !nx.mode ? nx : null;
+    if (!w) return '';
+    const when = w === week ? 'Cette semaine est prévue allégée' : `La semaine prochaine (à partir du ${fdate(w.monday, { day: 'numeric', month: 'long' })}) est prévue allégée`;
+    return `<div class="banner"><span>${when}${w.cyc ? ' (4e semaine du cycle)' : ''} : moins de volume et des séances plus courtes, pour assimiler les semaines de charge. Ton emploi du temps s'y prête ?</span>
+      <span class="row"><button class="btn small" data-a="weekMode" data-id="${w.monday}|light">Oui, allégée</button><button class="btn ghost small" data-a="weekMode" data-id="${w.monday}|normal">Non, normale</button><button class="btn ghost small" data-a="weekMode" data-id="${w.monday}|hard">Soutenue</button></span></div>`;
   }
   const PAUSE_KIND = { injury: 'Blessure', ill: 'Maladie', break: 'Coupure (vacances, travail…)' };
   function pausePanel(x) {
@@ -473,16 +492,16 @@
     const weeks = E.preview(p, S.runs, E.addDays(E.mondayOf(t), 7), 2);
     const raceInfo = p.raceDate
       ? `<p>Course le <b>${fdate(p.raceDate)}</b>. Les ${E.cfg(p).spec} dernières semaines sont consacrées à l'allure ${esc(LBL())}${E.cfg(p).taper ? `, avec ${E.cfg(p).taper > 1 ? E.cfg(p).taper + ' semaines' : 'une semaine'} d'affûtage avant la semaine de course` : ', la dernière est allégée'}.</p>`
-      : `<p>Sans date de course, le programme alterne vitesse et seuil par blocs de 4 semaines : 3 semaines de progression, puis 1 semaine allégée. Choisis ta course au moins ${E.cfg(p).spec} semaines à l'avance pour profiter de la phase spécifique.</p>`;
+      : `<p>Sans date de course, le programme avance par cycles de 8 semaines : 3 semaines de progression, 1 semaine allégée (proposée, tu choisis), 3 semaines spécifiques à l'allure ${esc(LBL())}, puis une semaine plus légère qui se termine par un test chrono sur ${D() > 10 ? '10' : '5'} km. Le test recale tes allures pour le cycle suivant. Choisis ta course au moins ${E.cfg(p).spec} semaines à l'avance pour profiter d'une vraie préparation.</p>`;
     const nPast = ui.pastN || 2, past = pastWeeks(nPast).reverse();
     const pastHtml = past.length ? `<h2 id="past">Semaines passées <span>à compléter si besoin</span></h2>
       ${hasPast(nPast + 1) ? '<div class="actions"><button class="btn ghost small" data-a="pastMore">Voir une semaine plus ancienne</button></div>' : ''}
       ${past.map(({ week: w, tr: tw }) => `<section class="wk past">
-        <header><span class="num">${w.idx + 1}</span><div><b>${E.PHASES[w.phase]}${w.recovery ? ' · allégée' : ''}</b><small>du ${fdate(w.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(w.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.weekKm(S.runs, w.monday))} / ${km(E.sumKm(tw.sessions))} km</span></header>
+        <header><span class="num">${w.idx + 1}</span><div><b>${phaseName(w)}${w.recovery ? ' · allégée' : w.hard ? ' · soutenue' : ''}${cycTag(w)}</b><small>du ${fdate(w.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(w.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.weekKm(S.runs, w.monday))} / ${km(E.sumKm(tw.sessions))} km</span></header>
         <ul class="list flat">${tw.sessions.map(s => sessionRow(s, tw.st[s.id], 'h' + s.id)).join('')}</ul></section>`).join('')}` : '';
     const cards = weeks.map(w => `<section class="wk">
-        <header><span class="num">${w.idx + 1}</span><div><b>${E.PHASES[w.phase]}${w.recovery ? ' · allégée' : ''}</b><small>du ${fdate(w.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(w.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.sumKm(w.sessions))} km</span></header>
-        <ul class="list flat">${w.sessions.map(s => sessionRow(s, { status: 'upcoming' }, 'p' + s.id)).join('')}</ul>${offLine(w)}
+        <header><span class="num">${w.idx + 1}</span><div><b>${phaseName(w)}${w.recovery ? ' · allégée' : w.hard ? ' · soutenue' : ''}${cycTag(w)}</b><small>du ${fdate(w.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(w.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.sumKm(w.sessions))} km</span></header>
+        ${modeRow(w)}<ul class="list flat">${w.sessions.map(s => sessionRow(s, { status: 'upcoming' }, 'p' + s.id)).join('')}</ul>${offLine(w)}
       </section>`).join('');
     return `<h1>Programme</h1>
       ${suggCards()}
@@ -492,8 +511,8 @@
       ${pastHtml}
       ${past.length ? '<h2>Cette semaine</h2>' : ''}
       <section class="wk current">
-        <header><span class="num">${week.idx + 1}</span><div><b>Cette semaine · ${E.PHASES[week.phase]}${week.recovery ? ' · allégée' : ''}</b><small>du ${fdate(week.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(week.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.sumKm(tr.sessions))} km</span></header>
-        <ul class="list flat">${tr.sessions.map(s => sessionRow(s, tr.st[s.id], 'w' + s.id)).join('')}</ul>${offLine(week)}
+        <header><span class="num">${week.idx + 1}</span><div><b>Cette semaine · ${phaseName(week)}${week.recovery ? ' · allégée' : week.hard ? ' · soutenue' : ''}${cycTag(week)}</b><small>du ${fdate(week.monday, { day: 'numeric', month: 'short' })} au ${fdate(E.addDays(week.monday, 6), { day: 'numeric', month: 'short' })}</small></div><span class="tot">${km(E.sumKm(tr.sessions))} km</span></header>
+        ${modeRow(week)}<ul class="list flat">${tr.sessions.map(s => sessionRow(s, tr.st[s.id], 'w' + s.id)).join('')}</ul>${offLine(week)}
       </section>
       <h2>Les 2 semaines suivantes <span>provisoires</span></h2>
       ${cards || '<p class="hint">Ta course est passée. Mets à jour ton objectif dans Réglages.</p>'}
@@ -871,6 +890,7 @@
     return Object.assign({}, old, {
       exclude: [], chillKm, longKm, ...(distChanged ? { distSet: today() } : {}),
       v2From: old.v2From || (old.start ? E.addDays(E.mondayOf(today()), 7) : E.mondayOf(today())),
+      cycleFrom: old.cycleFrom || (old.start ? E.addDays(E.mondayOf(today()), 7) : E.mondayOf(today())),
       distance,
       start: old.start || E.mondayOf(today()), runDays, sessions, prefDays, longDay, baseKm: f.get('baseKm') !== '' && f.get('baseKm') != null && +f.get('baseKm') >= 0 ? +f.get('baseKm') : (old.baseKm ?? 15), created: old.created || old.start || today(),
       refDist, refTime, refDate: refTime ? (f.get('refDate') || today()) : null,
@@ -1092,6 +1112,8 @@
     // programmes existants : la version 2 du moteur (jours et séances qui varient) s'applique à partir de la semaine
     // suivante, pour ne pas changer la semaine en cours ni réécrire l'historique
     if (S && S.profile && !S.profile.v2From) { S.profile.v2From = E.addDays(E.mondayOf(today()), 7); save(); }
+    // cycles de 8 semaines sans course : à partir du lundi suivant (la semaine en cours ne change pas)
+    if (S && S.profile && !S.profile.cycleFrom) { S.profile.cycleFrom = E.addDays(E.mondayOf(today()), 7); save(); }
     // profil tout juste créé (dans la semaine précédant v2From) : pas d'historique à préserver, la version 2 s'applique dès le début
     if (S && S.profile && S.profile.v2From && S.profile.created && S.profile.v2From > S.profile.start && S.profile.created >= E.addDays(S.profile.v2From, -7)) { S.profile.v2From = S.profile.start; save(); }
     if (S && S.profile && (S.profile.exclude || []).length) { S.profile.exclude = []; save(); } // « Séances que tu ne veux pas faire » retiré
@@ -1218,6 +1240,12 @@
     testDel(id) { if (S.profile.tests) delete S.profile.tests[id]; ui.testEdit = null; save(); render(); toast('Chrono supprimé.'); },
     edit() { ui.editing = true; render(); scrollTo(0, 0); },
     cancelEdit() { ui.editing = false; render(); },
+    weekMode(v) {
+      const [m, k] = v.split('|'); if (!['light', 'normal', 'hard'].includes(k)) return;
+      S.profile.weekMode = Object.assign(S.profile.weekMode || {}, { [m]: k });
+      save(); render();
+      toast(k === 'light' ? 'Semaine allégée.' : k === 'hard' ? 'Semaine soutenue : un peu plus de volume, et une séance dure de plus si possible.' : 'Semaine normale. L\'allègement est reproposé la semaine suivante.');
+    },
     history() { ui.tab = 'plan'; ui.editing = false; render(); const el = $('#past'); if (el) el.scrollIntoView({ block: 'start' }); },
     pastMore() { ui.pastN = (ui.pastN || 2) + 1; render(); },
     pickDate(v) {

@@ -1,6 +1,6 @@
 /* Service worker : l'appli marche hors connexion, et une nouvelle version n'est appliquée
-   qu'après « Mettre à jour ». Version ed8f27db3ceb (générée par build-web.js). */
-const V = 'prepa-ed8f27db3ceb', FONTS = 'prepa-fonts';
+   qu'après « Mettre à jour ». Version ad048eaa85e5 (générée par build-web.js). */
+const V = 'prepa-ad048eaa85e5', FONTS = 'prepa-fonts';
 const CORE = ["./","./manifest.webmanifest","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./apple-touch-icon.png"];
 /* Certains hébergeurs (Cloudflare Pages) redirigent index.html vers « / » : une réponse redirigée ne peut pas
    servir une page, le navigateur afficherait « site inaccessible ». On la recopie toujours en réponse simple. */

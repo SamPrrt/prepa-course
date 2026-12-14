@@ -223,7 +223,34 @@ const Engine = (() => {
   }
 
   // ---------- structure d'une semaine ----------
+  /* Cycles (sans course programmée, à partir de profile.cycleFrom) : 8 semaines = 3 de progression, 1 allégée (proposée),
+     3 spécifiques, puis une semaine plus légère qui se termine par un test chrono (5 km ; 10 km pour semi et marathon).
+     Le premier cycle démarre après la reprise, au début d'un bloc de 4 semaines de l'ancien rythme. */
+  const CYCLE = 8;
+  function cycleOf(profile, monday, R) {
+    if (!profile.cycleFrom || monday < profile.cycleFrom) return null;
+    if (profile.raceDate && addDays(mondayOf(profile.raceDate), 7) > monday) return null; // une course à venir mène le programme
+    let a = mondayOf([profile.cycleFrom, addDays(profile.start, 7 * R), ...(profile.raceDate ? [addDays(mondayOf(profile.raceDate), 7)] : [])].sort().pop());
+    const ia = Math.floor(diffDays(profile.start, a) / 7);
+    a = addDays(a, 7 * ((4 - ia % 4) % 4));
+    if (monday < a) return null;
+    const ci = Math.floor(diffDays(a, monday) / 7);
+    return { n: Math.floor(ci / CYCLE) + 1, w: ci % CYCLE };
+  }
+  /* Semaine allégée proposée au rythme prévu ; refusée (semaine normale ou soutenue), elle est reproposée la semaine suivante.
+     profile.weekMode[lundi] = 'light' | 'normal' | 'hard' : le choix du coureur (sans réponse, la proposition s'applique). */
   function weekInfo(profile, monday) {
+    const b = weekBase(profile, monday), modes = profile.weekMode || {}, mode = modes[monday] || null;
+    let proposed = b.base;
+    for (let k = 1; !proposed && b.can && k <= 3; k++) {
+      const m = addDays(monday, -7 * k), pb = weekBase(profile, m);
+      if (!pb.can || !(modes[m] === 'normal' || modes[m] === 'hard')) break;
+      if (pb.base) proposed = true;
+    }
+    const recovery = b.can && (mode === 'light' || (!mode && proposed));
+    return { idx: b.idx, phase: b.phase, toRace: b.toRace, recovery, taper: b.taper, cyc: b.cyc, can: b.can, proposed, mode, hard: b.can && !recovery && mode === 'hard' };
+  }
+  function weekBase(profile, monday) {
     const idx = Math.floor(diffDays(profile.start, monday) / 7);
     // reprise : 3 semaines pour qui débute ; plus courte pour un coureur déjà entraîné (version 2, voir v2From)
     const v2 = !!profile.v2From && monday >= profile.v2From, base = profile.baseKm ?? 15;
@@ -236,13 +263,18 @@ const Engine = (() => {
       else if (toRace <= cfg(profile).spec) phase = 'spec';
     }
     const taper = toRace !== null && toRace > 0 && toRace <= cfg(profile).taper ? toRace : 0; // semaines d'affûtage
-    const recovery = phase !== 'race' && !taper && toRace !== 1 && idx % 4 === 3;
-    return { idx, phase, toRace, recovery, taper };
+    const cyc = phase === 'reprise' || toRace !== null ? null : cycleOf(profile, monday, R);
+    if (cyc) {
+      phase = cyc.w >= 4 ? 'spec' : 'dev';
+      if (cyc.w === CYCLE - 1) { phase = 'race'; cyc.test = (profile.distance || 5) > 10 && lvl >= 45 ? 10000 : 5000; } // 10 km : seulement pour qui le court en moins d'une heure environ
+    }
+    const can = (phase === 'dev' || phase === 'spec') && !taper && toRace !== 1;
+    return { idx, phase, toRace, taper, cyc, can, base: can && (cyc ? cyc.w === 3 : idx % 4 === 3) };
   }
 
   function targetKm(profile, info, ref, peak, ramp = 1.1) {
     const c = cfg(profile), cap = Math.min(capFor(profile), peak || capFor(profile));
-    if (info.phase === 'race') return ref * c.raceVol;
+    if (info.phase === 'race') return ref * (info.cyc ? 0.7 : c.raceVol);
     // affûtage : 1 semaine avant → 75 %, 2 → 85 %, 3 → 90 %
     if (info.taper) return ref * [0, 0.75, 0.85, 0.9][info.taper];
     if (info.recovery) return ref * 0.75;
@@ -358,8 +390,8 @@ const Engine = (() => {
     return m;
   }
   /* Test de forme : un effort maximal sur distance mesurée, qui recale toutes les allures. */
-  function formTest(p, short) {
-    const m = p.D <= 5 || short ? 3000 : 5000, exp = predictTime(p.vdot, m), len = `${m / 1000} km`;
+  function formTest(p, short, m0) {
+    const m = m0 || (p.D <= 5 || short ? 3000 : 5000), exp = predictTime(p.vdot, m), len = `${m / 1000} km`;
     return { ...Q('allure', `Test de forme : ${len} chrono`, 2.5 + CD + m / 1000 + 0.5, [exp / (m / 1000) * 0.97, exp / (m / 1000) * 1.04],
       [warm(p, 2.5), `${len} à fond, le plus régulier possible. Repère : environ ${fmtTime(exp)} (${fp(exp / (m / 1000))} /km) d'après ta forme actuelle.`,
         'Sur un parcours plat et bien mesuré (une piste, idéalement), sans vent fort. Pars un peu en dedans, accélère sur le dernier kilomètre.',
@@ -533,7 +565,7 @@ const Engine = (() => {
   function buildWeek(profile, info, V, p, adj = {}) {
     const monday = info.monday;
     const avail = profile.runDays.slice().sort((a, b) => a - b).filter(d => !unavailable(profile, addDays(monday, d)) && !(profile.created && addDays(monday, d) < profile.created));
-    const K = Math.min(nSess(profile), avail.length);
+    const K = Math.min(nSess(profile) + (info.extraRun ? 1 : 0), avail.length); // semaine soutenue : une sortie de plus si un jour est libre
     const lv = info.level ?? 1;
     const date = d => addDays(monday, d);
     const out = [];
@@ -546,14 +578,17 @@ const Engine = (() => {
     const chillKm = Math.max(3, dist.chill * lv * f);
 
     if (info.phase === 'race') {
-      const rd = dow(profile.raceDate);
+      const ct = info.cyc && info.cyc.test; // fin de cycle : test chrono le jour de la sortie longue
+      if (ct && !avail.length) return out;
+      const rd = ct ? (avail.includes(profile.longDay) ? profile.longDay : avail[avail.length - 1]) : dow(profile.raceDate);
       // jour J : l'objectif s'il est à portée (moins de 2 % d'écart), sinon une allure tenable d'après la forme
-      const D = p.D, long = D >= 21;
-      const rp = p.gapFinal <= 0.02 ? p.pFinal : p.pR * 0.995;
+      const D = ct ? ct / 1000 : p.D, long = D >= 21;
+      const rp = ct ? predictTime(p.vdot, ct) / D : p.gapFinal <= 0.02 ? p.pFinal : p.pR * 0.995;
       const goalLine = p.hasGoal && p.gapFinal > 0.02
         ? `Ton objectif (${fmtTime(p.pFinal * D)}) demande ${fp(p.pFinal)} /km. Ta forme indique plutôt ${fp(rp)} /km : pars à cette allure et accélère ${long ? 'sur les 5 derniers kilomètres' : 'sur le dernier kilomètre'} si tu te sens bien.`
         : `Allure cible : ${fp(rp)} /km, soit environ ${fmtTime(rp * D)}.`;
-      put(rd, { type: 'race', title: profile.raceName || `Course ${p.label}`, km: D, hard: true, pace: [rp * 0.98, rp * 1.03],
+      if (ct) put(rd, { ...formTest(p, false, ct), title: `Test de fin de cycle : ${D} km chrono`, cycleTest: true });
+      else put(rd, { type: 'race', title: profile.raceName || `Course ${p.label}`, km: D, hard: true, pace: [rp * 0.98, rp * 1.03],
         steps: long
           ? [goalLine, D > 40 ? 'Pas d\'échauffement : les premiers kilomètres en font office. Mange bien les trois jours avant.' : 'Échauffement de 10 min très léger avant le départ.',
               'Les premiers kilomètres doivent te paraître faciles. Bois à chaque ravitaillement, avant d\'avoir soif.']
@@ -567,7 +602,7 @@ const Engine = (() => {
       const eve = before.includes(rd - 1) && slots > 0 ? (slots--, rd - 1) : null;
       const freeDays = days.filter(d => d !== rd && d !== eve && d !== tune && (d < rd || d > rd + 1));
       const keep = new Set(chooseDays(freeDays, Math.min(slots, freeDays.length), []));
-      if (eve !== null) put(eve, { ...easy(3, p), title: 'Déblocage veille de course', steps: ['15 à 20 min très faciles, puis 3 lignes droites relâchées. Rien de plus.'],
+      if (eve !== null) put(eve, { ...easy(3, p), title: ct ? 'Déblocage veille du test' : 'Déblocage veille de course', steps: ['15 à 20 min très faciles, puis 3 lignes droites relâchées. Rien de plus.'],
         wo: [st('active', { s: 18 * 60 }, [p.eFast, p.eSlow], 'Très facile'), rep(3, [st('active', { s: 15 }, null, 'Ligne droite'), st('rest', { s: 45 }, null, 'Marche')])] });
       // [km, texte, récupération, répétitions, mètres, secondes de récup]
       const TUNE = { 5: [6, '4 × 400 m', '1 min 30 de trot entre chaque', 4, 400, 90], 10: [7, '3 × 1000 m', '2 min de trot entre chaque', 3, 1000, 120],
@@ -589,7 +624,7 @@ const Engine = (() => {
     // Marathon : une semaine sur deux, et seulement avec un objectif ambitieux (les sorties longues pèsent déjà lourd).
     const ambitious = p.hasGoal && p.gapFinal >= 0.02;
     const want3 = v2 && K >= 4 && p.vdot >= 36 && V >= 25 && (info.phase === 'dev' || info.phase === 'spec') && !info.recovery && !info.taper
-      && (p.D >= 42 ? ambitious && info.idx % 2 === 0 : ambitious || info.idx % 2 === 0);
+      && (info.hard || (p.D >= 42 ? ambitious && info.idx % 2 === 0 : ambitious || info.idx % 2 === 0));
     // séances dures : au moins un jour d'écart entre elles (2 = idéal), et autant que possible avec la sortie longue
     const rankDays = set => {
       const L = ex.has('long') || !set.includes(profile.longDay) ? null : profile.longDay;
@@ -644,7 +679,8 @@ const Engine = (() => {
     nQ = qDays.length;
     const scale = (info.recovery ? 0.7 : info.taper ? [1, 0.6, 0.75, 0.85][info.taper] : 1) * (adj.scale || 1);
     // les séances dures se dosent sur le volume réel de la semaine (distances choisies), pas seulement sur la référence
-    const Vq = Math.max(V, ((hasLong ? dist.long : 0) + dist.chill * Math.max(0, n - nQ - (hasLong ? 1 : 0))) * lv + 9 * nQ);
+    // (la sortie en plus d'une semaine soutenue ne grossit pas les séances dures)
+    const Vq = Math.max(V, ((hasLong ? dist.long : 0) + dist.chill * Math.max(0, n - nQ - (hasLong ? 1 : 0) - (info.extraRun ? 1 : 0))) * lv + 9 * nQ);
     const c = DIST[p.D];
     // sortie longue : 3 h au plus ; séance dure : jamais plus longue que la sortie longue, 1 h 40 au plus
     const fl = info.taper ? [1, 0.6, 0.8, 0.9][info.taper] * (adj.mult || 1) : f; // dernière sortie longue : nettement raccourcie
@@ -706,6 +742,10 @@ const Engine = (() => {
       const fresh1 = fresh0.filter(k => !keys.slice(0, i).includes(SAME[k]));
       const fresh = fresh1.length ? fresh1 : fresh0;
       if (!fresh.length) return [null, null];
+      // version 3 : pas deux séances de fractions de même longueur dans la semaine (11 × 400 m vite puis 11 × 400 m allure objectif)
+      const repM = q => { const r = (q.wo || []).find(x => x.rep); const a = r && r.steps.find(x => x.k === 'active'); return a && a.m ? a.m : null; };
+      const taken = qs.slice(0, i).map(q => q && repM(q)).filter(Boolean);
+      if (v3 && taken.length) for (const k of fresh) { const q = fit(k, sc, baseOf(i)); if (q.km <= qMax && !taken.includes(repM(q))) return [k, q]; }
       for (const k of fresh) { const q = fit(k, sc, baseOf(i)); if (q.km <= qMax) return [k, q]; }
       return fresh.map(k => [k, fit(k, sc, baseOf(i))]).sort((a, b) => a[1].km - b[1].km)[0];
     };
@@ -763,7 +803,7 @@ const Engine = (() => {
     }
     // test de forme toutes les 6 semaines (semaines 5, 11, 17…), et dès la semaine 2 si aucun chrono ne cale la forme,
     // hors semaine allégée, affûtage et fin de préparation
-    if (nQ && (info.idx % 6 === 4 || (adj.calib && info.idx === 1)) && !info.recovery && !info.taper && (info.toRace === null || info.toRace > 2) && !adj.noVma && !adj.noTest) {
+    if (nQ && ((!info.cyc && info.idx % 6 === 4) || (adj.calib && info.idx === 1)) && !info.recovery && !info.taper && (info.toRace === null || info.toRace > 2) && !adj.noVma && !adj.noTest) {
       const t = formTest(p, longKm < 10 || p.vdot < 40);
       const free = i => !usedPins.includes(qDays[i]);
       let ti = qs.findIndex((x, i) => free(i) && x.type !== 'seuil');
@@ -782,7 +822,7 @@ const Engine = (() => {
     // semi et marathon : une sortie longue sur deux finit à allure course pendant la phase spécifique
     let block = 0;
     if (hasLong && c.lrp && info.phase === 'spec' && !info.recovery && !info.taper && info.idx % 2 === 0) {
-      const prog = clamp((c.spec - info.toRace) / c.spec, 0, 1);
+      const prog = info.cyc ? clamp((info.cyc.w - 3) / 3, 0, 1) : clamp((c.spec - info.toRace) / c.spec, 0, 1);
       block = c.lrp[0] + (c.lrp[1] - c.lrp[0]) * prog;
     }
     const easyDays = days.filter(d => d !== (hasLong ? longDay : -1) && !qDays.includes(d));
@@ -865,7 +905,10 @@ const Engine = (() => {
     }
     const p = pacesFor(form.vdot + bump, profile.goalTime || null, distOf(profile), goalProgress(profile, info));
     if (back || feel.pain || feel.tired) adj.noTest = true;
-    const V = targetKm(profile, info, ref, peak, ramp) * mult;
+    // semaine soutenue : une sortie de plus si un jour est libre ; sinon +10 % de volume et des distances un peu plus longues
+    info.extraRun = info.hard && profile.runDays.filter(d => !unavailable(profile, addDays(monday, d))).length > nSess(profile);
+    const boost = info.hard && !info.extraRun;
+    const V = targetKm(profile, info, ref, peak, ramp) * mult * (boost ? 1.1 : 1);
     adj.mult = mult;
     // niveau : les distances des réglages sont un repère (100 %). Le programme part un peu en dessous et progresse
     // de 3 % par semaine bien suivie, jusqu'au volume utile pour l'objectif (au plus +25 %).
@@ -873,7 +916,7 @@ const Engine = (() => {
     const n0 = nSess(profile), hl0 = n0 >= 2 && !(profile.exclude || []).includes('long'), q0 = n0 >= 3 ? 2 : 1;
     const R0 = (hl0 ? dist.long : 0) + dist.chill * Math.max(0, n0 - q0 - (hl0 ? 1 : 0)) + 9 * Math.min(q0, n0);
     const lmax = clamp(peak / Math.max(R0, 1), 1, 1.25);
-    info.level = Math.min(lvl, lmax);
+    info.level = Math.min(lvl, lmax) * (boost ? 1.08 : 1);
     const sessions = buildWeek(profile, info, V, p, adj);
     const planned = sessions.reduce((a, x) => a + x.km, 0);
     const offDays = profile.runDays.map(d => addDays(monday, d)).filter(d => unavailable(profile, d));

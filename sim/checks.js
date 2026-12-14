@@ -72,7 +72,8 @@ function checkWeek(p, w, prev, out, ctx) {
   if (pc.pG > pc.pR + 0.01) v('paces', `allure objectif plus lente que la forme`);
   if (pc.pG < pc.pR * 0.95) v('goalPace', `allure objectif ${E.fp(pc.pG)} contre forme ${E.fp(pc.pR)} (${Math.round((pc.pR / pc.pG - 1) * 100)} % plus vite)`);
   // course
-  if (w.phase === 'race' && p.raceDate) {
+  if (w.phase === 'race' && w.cyc && w.cyc.test && !w.pause && ss.length && !ss.some(s => s.cycleTest)) v('cycleTest', 'pas de test en semaine de test');
+  if (w.phase === 'race' && p.raceDate && !(w.cyc && w.cyc.test)) {
     const race = ss.find(s => s.type === 'race');
     if (!race) v('race', `pas de course en semaine de course`);
     else {
@@ -83,7 +84,7 @@ function checkWeek(p, w, prev, out, ctx) {
       const after = ss.filter(s => s.date > p.raceDate && s.hard); if (after.length) v('race', 'séance dure après la course');
     }
   }
-  if (ss.some(s => s.test) && (w.recovery || w.taper || w.phase === 'race')) v('test', 'test en semaine allégée ou affûtage');
+  if (ss.some(s => s.test) && !(w.cyc && w.cyc.test) && (w.recovery || w.taper || w.phase === 'race')) v('test', 'test en semaine allégée ou affûtage');
   if (prev && !prev.recovery && !w.recovery && !prev.pause && !w.pause && !(prev.offDays || []).length && !(w.offDays || []).length && !prev.why && !ctx.created && Math.abs(w.vdot - prev.vdot) < 1.5 && prev.phase !== 'race' && w.phase !== 'race' && !w.taper && !prev.taper) {
     const pv = prev.sessions.reduce((a, s) => a + s.km, 0);
     if (pv >= 10 && vol > pv * 1.25 && vol - pv > 4) v('jump', `volume ${Math.round(pv)} → ${Math.round(vol)} km`);
