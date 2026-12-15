@@ -30,7 +30,8 @@ function checkWeek(p, w, prev, out, ctx) {
     if (s.type !== 'race' && ((p.off || {})[s.date] || E.inPause(p, s.date))) v('days', `séance un jour indisponible ${s.date}`);
     if (s.type === 'easy' && s.km < 3) v('size', `chill trop courte ${s.km}`);
     if (s.type === 'long' && minutes(s) > 185) v('size', `sortie longue de ${Math.round(minutes(s))} min (${s.km} km)`);
-    if (s.hard && s.type !== 'race' && !s.test && s.km > Math.max(long ? long.km : 0, E.distances(p, w.vdot).chill * (w.level || 1) * 1.3, 7) * 1.15) v('qcap', `séance dure ${s.km} km > longue ${long ? long.km : 0} km (${s.title})`);
+    const nearR = w.toRace === 1 && p.raceDate && E.diffDays(s.date, p.raceDate) <= 7 && E.dow(p.raceDate) <= 3;
+    if (!nearR && s.hard && s.type !== 'race' && !s.test && s.km > Math.max(long ? long.km : 0, E.distances(p, w.vdot).chill * (w.level || 1) * 1.3, 7) * 1.15) v('qcap', `séance dure ${s.km} km > longue ${long ? long.km : 0} km (${s.title})`);
     if (s.hard && s.type !== 'race' && s.type !== 'long' && minutes(s) > 110) v('size', `séance dure de ${Math.round(minutes(s))} min (${s.title})`);
   }
   // nombre de séances : jamais plus que demandé
@@ -42,7 +43,7 @@ function checkWeek(p, w, prev, out, ctx) {
     const t = E.prefOf(p, E.dow(s.date));
     if (!t || s.type === 'long') continue;
     if (t === 'easy' && s.hard && !s.moved) v('pin', `séance dure un jour fixé en sortie chill (${s.title})`);
-    if (t !== 'easy' && !s.hard && ss.some(o => o.hard && !o.test && !E.prefOf(p, E.dow(o.date)))) v('pin', `jour fixe ${t} en sortie facile alors qu'une autre séance dure est prévue`);
+    if (t !== 'easy' && !s.hard && !(w.toRace === 1 && p.raceDate && E.diffDays(s.date, p.raceDate) <= 4) && ss.some(o => o.hard && !o.test && !E.prefOf(p, E.dow(o.date)))) v('pin', `jour fixe ${t} en sortie facile alors qu'une autre séance dure est prévue`);
     if (t !== 'easy' && s.hard && !s.test && FAMS[t] && !FAMS[t].includes(s.type) && FAMS[t].some(f => !exc.has(f))) v('pinType', `jour fixe ${t} : séance ${s.type} (${s.title})`);
   }
   // deux séances dures (ou course) consécutives alors qu'on pouvait les espacer (sauf deux jours fixes côte à côte)
@@ -85,7 +86,7 @@ function checkWeek(p, w, prev, out, ctx) {
     }
   }
   if (ss.some(s => s.test) && !(w.cyc && w.cyc.test) && (w.recovery || w.taper || w.phase === 'race')) v('test', 'test en semaine allégée ou affûtage');
-  if (prev && !prev.recovery && !w.recovery && !prev.pause && !w.pause && !(prev.offDays || []).length && !(w.offDays || []).length && !prev.why && !ctx.created && Math.abs(w.vdot - prev.vdot) < 1.5 && prev.phase !== 'race' && w.phase !== 'race' && !w.taper && !prev.taper) {
+  if (prev && !prev.recovery && !prev.recup && !w.recovery && !prev.pause && !w.pause && !(prev.offDays || []).length && !(w.offDays || []).length && !prev.why && !ctx.created && Math.abs(w.vdot - prev.vdot) < 1.5 && prev.phase !== 'race' && w.phase !== 'race' && !w.taper && !prev.taper) {
     const pv = prev.sessions.reduce((a, s) => a + s.km, 0);
     if (pv >= 10 && vol > pv * 1.25 && vol - pv > 4) v('jump', `volume ${Math.round(pv)} → ${Math.round(vol)} km`);
   }

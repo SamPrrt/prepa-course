@@ -441,8 +441,8 @@
     return [{ week, tr }, ...pastWeeks(3)].flatMap(x => x.tr.sessions.filter(s => s.date <= t && !s.skipped && ['pending', 'missed', 'today'].includes(x.tr.st[s.id].status)))
       .sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 8);
   }
-  const phaseName = w => w.cyc && w.cyc.test ? 'Semaine de test' : E.PHASES[w.phase];
-  const cycTag = w => w.cyc ? ` · cycle ${w.cyc.n}, semaine ${w.cyc.w + 1}/8` : '';
+  const phaseName = w => w.recup ? 'Récupération après la course' : w.cyc && w.cyc.test ? 'Semaine de test' : E.PHASES[w.phase];
+  const cycTag = w => w.recup ? (w.recup.len > 1 ? ` · semaine ${w.recup.k}/${w.recup.len}` : '') : w.cyc ? ` · cycle ${w.cyc.n}, semaine ${w.cyc.w + 1}/8` : '';
   /* Type de semaine : allégée (proposée au rythme prévu), normale ou soutenue, au choix du coureur. */
   function modeRow(w) {
     if (!w.can) return '';
@@ -594,7 +594,7 @@
           <div class="kmbar"><div class="track"><i style="width:${Math.min(100, planned ? done / planned * 100 : 0)}%"></i></div><span>${km(done)} / ${km(planned)} km prévus</span></div>
         </div>
         ${p.goalTime ? `<p class="sub goalline">Objectif <b>${E.fmtTime(p.goalTime)}</b> · forme actuelle ${week.measured ? E.fmtTime(week.paces.pR * D()) : 'à préciser'}</p>` : ''}
-        ${race === null ? `<p class="sub">Pas encore de course : tu construis ta base pour le ${esc(LBL())}. Ajoute la date dans Réglages dès que tu l'as choisie.</p>` : ''}
+        ${week.recup ? `<p class="sub">Récupération après ta course : ${week.recup.q ? 'une séance dure légère, le reste en sorties chill' : 'que des sorties chill, plus courtes que d\'habitude'}. Le corps répare ce que la course a sollicité.</p>` : race === null ? `<p class="sub">Pas encore de course : tu construis ta base pour le ${esc(LBL())}. Ajoute la date dans Réglages dès que tu l'as choisie.</p>` : ''}
       </section>
       ${un.length ? `<div class="banner warn"><span>${un.length > 1 ? un.length + ' séances passées' : 'Une séance passée'} sans sortie importée : ${un.map(x => dshort(x.s.date)).join(', ')}. ${ask.length ? `Importe-les ou dis si tu les as faites : sans réponse, elles compteront comme manquées à partir du ${fdate(ask[0].st.deadline, { weekday: 'long', day: 'numeric', month: 'long' })}.` : 'Importe-les, ou dis si tu les as faites.'}</span><span class="row"><button class="btn ghost small" data-a="history">Voir les séances</button><button class="btn small" data-a="import">Importer le CSV</button></span></div>` : ''}
       ${backupAsk()}
@@ -640,7 +640,10 @@
     const { t, week, tr } = current();
     const p = S.profile;
     const weeks = E.preview(p, S.runs, E.addDays(E.mondayOf(t), 7), 2);
-    const raceInfo = p.raceDate
+    const recupN = { 42: 3, 21: 2, 10: 1 }[D() >= 42 ? 42 : D() >= 21 ? 21 : D() >= 10 ? 10 : 0] || 0;
+    const raceInfo = p.raceDate && p.raceDate < t
+      ? `<p>Ta course du <b>${fdate(p.raceDate, { day: 'numeric', month: 'long' })}</b> est passée. ${recupN ? `Le programme commence par ${recupN > 1 ? recupN + ' semaines' : 'une semaine'} de récupération : volume réduit puis remonté progressivement, ${recupN > 1 ? 'sans séance dure au début' : 'une seule séance dure, légère'}. ` : ''}Ensuite, il repart par cycles de 8 semaines avec un test chrono en fin de cycle, jusqu'à ce que tu choisisses ta prochaine course dans Réglages.</p>`
+      : p.raceDate
       ? `<p>Course le <b>${fdate(p.raceDate)}</b>. Les ${E.cfg(p).spec} dernières semaines sont consacrées à l'allure ${esc(LBL())}${E.cfg(p).taper ? `, avec ${E.cfg(p).taper > 1 ? E.cfg(p).taper + ' semaines' : 'une semaine'} d'affûtage avant la semaine de course` : ', la dernière est allégée'}.</p>`
       : `<p>Sans date de course, le programme avance par cycles de 8 semaines : 3 semaines de progression, 1 semaine allégée (proposée, tu choisis), 3 semaines spécifiques à l'allure ${esc(LBL())}, puis une semaine plus légère qui se termine par un test chrono sur ${D() > 10 ? '10' : '5'} km. Le test recale tes allures pour le cycle suivant. Choisis ta course au moins ${E.cfg(p).spec} semaines à l'avance pour profiter d'une vraie préparation.</p>`;
     const nPast = ui.pastN || 2, past = pastWeeks(nPast).reverse();
