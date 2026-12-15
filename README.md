@@ -1,12 +1,12 @@
 # Prépa course
 
 Programme de course à pied sur mesure (5 km, 10 km, semi, marathon), ajusté aux séances importées depuis Garmin Connect (CSV).
-Application web installable : les données restent sur le téléphone de chacun, avec sauvegarde / restauration par fichier,
-sauvegarde automatique chiffrée chaque mois et synchronisation chiffrée entre appareils (facultative).
+Application web installable : les données restent sur le téléphone de chacun, avec sauvegarde / restauration par fichier
+et synchronisation chiffrée entre appareils (facultative).
 
 - `engine.js` : moteur du programme (testable avec Node)
 - `csv.js` : lecture des exports CSV Garmin
-- `sync.js` : chiffrement (AES-GCM, clé tirée d'un code de 16 caractères) et fusion pour la synchronisation et la sauvegarde
+- `sync.js` : chiffrement (AES-GCM, clé tirée d'un code de 16 caractères) et fusion pour la synchronisation
 - `app.js`, `shell.html` : interface
 - `build-web.js` : assemble l'application dans `docs/` (servie par Cloudflare Pages), avec le service worker
 - `functions/api/sync.js` : copie chiffrée du programme (base D1 `DB`) ; le serveur ne peut pas la lire
